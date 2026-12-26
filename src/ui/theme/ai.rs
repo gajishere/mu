@@ -55,6 +55,7 @@ fn question(wish: &str, doc: &ThemeDocument, picture: bool) -> String {
     let mut now = doc.clone();
     // Names of picture files say nothing and are not the agent's business.
     now.backgrounds.values_mut().for_each(|b| b.picture = None);
+    now.logo_picture = None;
     (now.name, now.author, now.license) = Default::default();
     format!(
         "You style a desktop app for working with coding agents: a sidebar with sessions, a conversation, tool results, code and a chat box. \

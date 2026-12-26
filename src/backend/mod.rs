@@ -449,7 +449,7 @@ pub fn build_cli_command(bin: &str) -> Command {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    // For the scripts of the "Mu Design" add-on, whichever agent runs them.
+    // For the scripts of "Mu Design", whichever agent runs them.
     if let Some(browser) = crate::mu_design::chrome_path() {
         cmd.env("CHROME_PATH", browser);
     }

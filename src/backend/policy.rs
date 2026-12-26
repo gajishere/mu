@@ -3332,7 +3332,7 @@ fn command_hits(
     let flat = squash(cmd);
     for b in builtin {
         let bn = norm_components(&b.to_string_lossy()).join("/");
-        // The add-on's own files don't count, but anything after or around them does.
+        // Mu Design's own files don't count, but anything after or around them does.
         let flat = crate::mu_design::open_paths().fold(flat.clone(), |f, p| f.replace(&format!("{bn}/{p}"), ""));
         if !bn.is_empty() && flat.contains(&bn) {
             hits.push(Hit {
@@ -3427,7 +3427,7 @@ fn protected_hit(env: &PolicyEnv, req: &ToolRequest) -> Option<Hit> {
                 !bc.is_empty() && at.starts_with(&bc) && crate::mu_design::is_own_file(&at[bc.len()..])
             }) =>
         {
-            Some(Hit { builtin: true, token: path.to_string(), reason: "part of the Mu Design add-on".into() })
+            Some(Hit { builtin: true, token: path.to_string(), reason: "part of Mu Design".into() })
         }
         ToolRequest::FileWrite { path } | ToolRequest::FileRead { path } => {
             tool_path_hit(path, g, b, env.host, env.cwd).map(|(builtin, reason)| Hit {

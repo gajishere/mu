@@ -32,8 +32,8 @@ It is open source, written in Rust on GPUI: one native exe, no Electron, no brow
 - **Chat when you don't need a project.** One model with web search and a calculator that can't touch your files. When it needs them, it carries on as a coding session and asks which folder to use.
 - **Code maps.** Ask how something works and the answer opens with numbered steps that open the code at the right line. Plans and workflows get a map too.
 - **Pictures and videos in the chat.** Agents show you screenshots, renders and clips, and can make pictures with your GPT, Gemini or Grok plan.
-- **Make it yours.** The Theme Studio changes every part of mu, from the background and the message bubbles to a single button: eight ready-made themes, five colors, or your own picture. Share a theme as a file, or give a project its own.
-- **Web pages with taste.** Switch on the add-on Mu Design, and agents design a page in several passes, show you three looks to choose from and remember what you like.
+- **Make it yours.** The Theme Studio changes every part of mu, from the background and the message bubbles to a single button: eight ready-made themes, five colors, or your own picture. Even the logo and the Windows icon can be yours. Share a theme as a file, or give a project its own.
+- **Web pages with taste.** Ask for a page and Mu Design takes over: agents design a page in several passes, show you three looks to choose from and remember what you like.
 - **Your sessions on your phone.** An optional Android app to follow runs, reply and approve commands over an end-to-end encrypted link.
 - **See the run, not just the reply.** A live Steps checklist and an Activity timeline sit at the end of the chat and scroll with it, so nothing covers the conversation.
 - **Questions with one-tap answers.** Agents ask with options and a recommended choice. When they end on a question, mu suggests a reply: **Tab** fills it, **Enter** sends.
@@ -55,7 +55,7 @@ It is open source, written in Rust on GPUI: one native exe, no Electron, no brow
 ## Install
 
 1. Download **`mu-setup-<version>-x64.exe`** from the [latest release](https://github.com/gajishere/mu/releases/latest).
-2. Run it. It installs for your user only, so no administrator rights are needed, and adds mu to the Start menu.
+2. Run it. It installs for your user only, so no administrator rights are needed, and adds mu to the Start menu. If Node.js, Git or a browser is missing, it offers to download it, and at the end you pick a theme.
 3. Open mu. If no agent CLI is installed yet, mu offers to install the ones you want (or all of them) and opens each one's sign-in.
 
 Prefer no installer? Each release also has a **`.zip`** with a portable `mu.exe`.

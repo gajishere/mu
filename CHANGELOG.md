@@ -2,6 +2,16 @@
 
 All notable changes to mu are listed here. Versions follow [semantic versioning](https://semver.org).
 
+## 0.6.1 (2026-12-26)
+
+### New
+- **Your own logo.** The Theme Studio has a **Logo** page: give mu's logo other colors or use your own picture, and set its size and corners. It is saved and shared with your theme. Switch on **Use this logo in Windows** and it's also mu's icon on the taskbar, beside the clock and on its shortcuts.
+- **Choose your look while installing.** The installer ends with the ready-made themes and takes on the one you pick. **Customize everything** opens the Theme Studio with every color, font, picture and part. The setup inside mu leads there too.
+- **The installer looks for free programs mu works with** (Node.js, Git and a browser) and offers to download what's missing. You can skip it.
+
+### Changed
+- **Mu Design is part of mu now**, with nothing to switch on. Ask for a web page, app screen or form and agents use it.
+
 ## 0.6.0 (2026-12-26)
 
 ### New

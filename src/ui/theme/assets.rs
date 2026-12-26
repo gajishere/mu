@@ -118,6 +118,20 @@ pub fn add(path: &Path) -> Result<String, String> {
     add_bytes(&std::fs::read(path).map_err(|_| "The picture could not be opened.".to_string())?)
 }
 
+/// The same for a small one, such as a logo: kept no larger than `side`.
+pub fn add_small(path: &Path, side: u32) -> Result<String, String> {
+    if std::fs::metadata(path).map_err(|_| "The picture could not be opened.".to_string())?.len() > MAX_BYTES {
+        return Err("The picture is larger than 64 MB.".into());
+    }
+    let mut img = decode(&std::fs::read(path).map_err(|_| "The picture could not be opened.".to_string())?)?;
+    if img.width().max(img.height()) > side {
+        img = img.resize(side, side, image::imageops::FilterType::Lanczos3);
+    }
+    let mut png = Cursor::new(Vec::new());
+    img.to_rgba8().write_to(&mut png, ImageFormat::Png).map_err(|e| format!("The picture could not be saved: {e}"))?;
+    add_bytes(&png.into_inner())
+}
+
 pub fn load(name: &str) -> Option<RgbaImage> {
     decode(&bytes(name)?).ok().map(DynamicImage::into_rgba8)
 }

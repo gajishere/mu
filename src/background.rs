@@ -150,17 +150,29 @@ mod win {
         // SAFETY: `d` is fully initialised and the icon belongs to this module.
         unsafe {
             if on {
-                let mut small = HICON::default();
-                let exe = std::env::current_exe().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default();
-                ExtractIconExW(&exe, 0, None, Some(&mut small), 1);
+                let mut small = crate::app_icon::custom().and_then(|f| crate::app_icon::load(&f, true)).unwrap_or_default();
+                if small.is_invalid() {
+                    let exe = std::env::current_exe().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default();
+                    ExtractIconExW(&exe, 0, None, Some(&mut small), 1);
+                }
                 d.hIcon = small;
-                let _ = Shell_NotifyIconW(NIM_ADD, &d);
+                if !Shell_NotifyIconW(NIM_ADD, &d).as_bool() {
+                    // It is there already, with another icon.
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+                }
                 if !small.is_invalid() {
                     let _ = DestroyIcon(small);
                 }
             } else {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &d);
             }
+        }
+    }
+
+    /// mu's icon changed.
+    pub fn refresh_tray() {
+        if TRAY_SHOWN.load(Ordering::Relaxed) {
+            show_tray(true);
         }
     }
 
@@ -213,9 +225,7 @@ mod win {
                 return LRESULT(1);
             }
             m if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) => {
-                if TRAY_SHOWN.load(Ordering::Relaxed) {
-                    show_tray(true);
-                }
+                refresh_tray();
             }
             // SAFETY: unchanged message for the default handler.
             _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },

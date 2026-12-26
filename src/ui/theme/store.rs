@@ -56,6 +56,8 @@ pub struct ThemeSettings {
     pub projects: BTreeMap<String, String>,
     pub swatches: Vec<Color>,
     pub colors: Vec<Color>,
+    /// The logo of the theme is mu's icon in Windows too.
+    pub windows_icon: bool,
     /// `config.toml` was copied before the first theme was saved.
     pub backed_up: bool,
 }
@@ -72,6 +74,7 @@ impl Default for ThemeSettings {
             projects: BTreeMap::new(),
             swatches: vec![],
             colors: vec![],
+            windows_icon: false,
             backed_up: false,
         }
     }

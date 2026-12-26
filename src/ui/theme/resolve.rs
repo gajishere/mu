@@ -159,7 +159,7 @@ pub fn place_of(doc: &ThemeDocument, area: Area) -> Option<Place> {
     let own = match area {
         Area::Sidebar => Some(Place::Sidebar),
         Area::NewSession => Some(Place::NewSession),
-        Area::App | Area::TopBar | Area::Inspector | Area::Menus | Area::Dialogs | Area::Notices | Area::Buttons | Area::Scrollbars => None,
+        Area::App | Area::TopBar | Area::Inspector | Area::Menus | Area::Dialogs | Area::Notices | Area::Buttons | Area::Scrollbars | Area::Logo => None,
         // Below the conversation, not on it: they stand on whatever the whole window has.
         Area::Composer | Area::Questions | Area::Workers => None,
         _ => Some(Place::Chat),

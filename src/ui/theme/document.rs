@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::tokens::{Area, Color, Token, Value};
+use super::tokens::{Area, Color, Role, Token, Value};
 use crate::config::{AnimationFeel, AppearanceSettings, CornerStyle, FontScale, SurfaceTheme, UiDensity};
 
 pub const SCHEMA: u32 = 1;
@@ -332,6 +332,8 @@ pub struct ThemeDocument {
     /// Values generating and contrast fixes leave alone.
     pub locked: BTreeSet<Token>,
     pub backgrounds: BTreeMap<Place, Backdrop>,
+    /// The user's own logo, as a name in the asset store.
+    pub logo_picture: Option<String>,
 }
 
 /// The same with plain keys, so that one unknown value is dropped instead of refusing the file.
@@ -354,6 +356,8 @@ struct Raw {
     locked: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     backgrounds: BTreeMap<Place, Backdrop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    logo_picture: Option<String>,
 }
 
 impl ThemeDocument {
@@ -377,6 +381,7 @@ impl ThemeDocument {
             tokens: self.tokens.iter().filter_map(|(k, v)| Some((k.to_string(), serde_json::to_value(v).ok()?))).collect(),
             locked: self.locked.iter().map(Token::to_string).collect(),
             backgrounds: self.backgrounds.clone(),
+            logo_picture: self.logo_picture.clone(),
         };
         serde_json::to_string_pretty(&raw).unwrap_or_default()
     }
@@ -413,13 +418,24 @@ impl ThemeDocument {
             tokens,
             locked: raw.locked.iter().filter_map(|k| Token::parse(k)).collect(),
             backgrounds: raw.backgrounds.into_iter().map(|(k, b)| (k, b.checked())).collect(),
+            logo_picture: raw.logo_picture.filter(|n| super::assets::is_name(n)),
         };
         Ok((doc, left_out))
     }
 
     /// Every picture the theme needs.
     pub fn pictures(&self) -> BTreeSet<String> {
-        self.backgrounds.values().filter(|b| b.paint == Paint::Picture).filter_map(|b| b.picture.clone()).collect()
+        self.backgrounds.values().filter(|b| b.paint == Paint::Picture).filter_map(|b| b.picture.clone()).chain(self.shown_logo().cloned()).collect()
+    }
+
+    /// The user's logo, while the logo is a picture.
+    pub fn shown_logo(&self) -> Option<&String> {
+        self.logo_picture.as_ref().filter(|_| self.tokens.get(&Token(Area::Logo, Role::Style)).and_then(Value::text) == Some("picture"))
+    }
+
+    /// Colors, letters and boxes are mu's own; only the logo is not.
+    pub fn is_only_logo(&self) -> bool {
+        self.generated.is_none() && self.backgrounds.is_empty() && self.tokens.keys().all(|t| t.0 == Area::Logo)
     }
 }
 
@@ -438,6 +454,7 @@ mod tests {
         doc.tokens.insert(Token(Area::Composer, Role::Background), Value::Color(Color(0x11223380)));
         doc.tokens.insert(Token(Area::Chat, Role::Style), Value::Text("bubbles".into()));
         doc.locked.insert(Token(Area::App, Role::Accent));
+        doc.logo_picture = Some("0123.png".into());
         doc.backgrounds.insert(Place::App, Backdrop { paint: Paint::Linear, ..Backdrop::default() });
         let (back, left_out) = ThemeDocument::read(&doc.to_json()).unwrap();
         assert_eq!((back, left_out), (doc, vec![]));

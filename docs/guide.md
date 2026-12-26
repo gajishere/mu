@@ -6,6 +6,10 @@ How mu works in detail. For the short version, the download and how to build it,
 
 mu is a GUI app: double-click `mu.exe` (or a shortcut); do not launch it from a terminal. On startup it looks for `pi`, `claude`, `codex`, `agy`, `gemini` and `grok` on `PATH` (and `%LOCALAPPDATA%\agy\bin\agy.exe`). The first time, a setup wizard fills the window: pick your plans and it installs their CLIs with `npm install -g` (Node.js with winget first if needed; Grok with winget) and opens each sign-in, then come the look, optional extras (Lean Claude, computer use, the desktop bots, the phone app) and the first folder or chat. `Ctrl+K` -> **Set up mu again** reopens it. After that it opens a session with a single **Lead** stage. Click the **folder pill** in the top bar to pick the project folder the agent works in. Open **Settings (`Ctrl+,`) -> Providers & CLIs** to check which CLIs were detected, switch engines, or set binary paths.
 
+The installer does two things before that. It checks for Node.js, Git and a browser, and offers to download what is missing with winget; you can skip each of them. At the end it shows the ready-made themes, and **Customize everything** opens mu with the Theme Studio.
+
+**Logo** (Theme Studio -> Logo): recolor mu's logo or use a PNG, JPEG, WebP or BMP picture. **Use this logo in Windows** also puts it on the taskbar, beside the clock and on the shortcuts to mu in the Start menu, on the desktop and on the taskbar. The icon of `mu.exe` itself and of notifications stays mu's own. An icon you gave a shortcut yourself is left alone.
+
 ## Engines, Providers & Cost Notes
 
 - **Pi Default Engine (`engine: Pi`):** Runs `pi` interactively via `--mode rpc --no-context-files --thinking <level>` with automatic `--tools read,grep,find,ls` enforcement in Read-Only sandboxes, `openai-codex` OAuth routing, and persistent `--session-dir` / `--session` multi-turn memory.
@@ -82,11 +86,11 @@ This is what happens in a build session with **Bypass** off and the default sett
 - **MCP Servers, `/slash` Skills & Automations:** Manage MCP servers (`mcp-servers.json`), custom `/slash` prompt skills with live `/` autocomplete, and recurring background jobs in Settings.
 - **Appearance & Searchable Settings (`Ctrl+,`):** 4 surface themes (**Void** `#000000` default, **Obsidian**, **Midnight**, **Paper**) or any background color of your own (**Custom**), 7 accent presets + custom `#HEX` (default `#F75275`), text scale, layout density, corner radius, animation feel, code font, and selectable Markdown streaming. Live search spans all 8 Settings categories: `Appearance`, `Providers & CLIs`, `Orchestration`, `Safety & Approvals`, `MCP & Skills`, `Automations`, `Remote Control`, and `Keys & Config`.
 
-### Mu Design (optional)
+### Mu Design
 
-A skill that designs, builds and polishes web pages in several passes. Turn it on in **Settings → MCP & Skills**, then ask for a page or type `/mu-design`. It works with every provider, and uses more of your plan the more workers it has. A setup without workers is asked once whether to add some.
+A skill that designs, builds and polishes web pages in several passes. It is part of mu: ask for a page or type `/mu-design`. It works with every provider, and uses more of your plan the more workers it has. A setup without workers is asked once whether to add some.
 
-- **Your taste:** what you choose or say about a page is noted in `mu-design-taste.md` in mu's settings folder, only on this PC. **Open** and **Clear** are beside the switch. Updates never touch it.
+- **Your taste:** what you choose or say about a page is noted in `mu-design-taste.md` in mu's settings folder, only on this PC. **Open** and **Clear** are in **Settings → MCP & Skills**. Updates never touch it.
 - **Needs:** Node 22 or newer and an installed Chrome, Edge or Chromium. mu says what is missing. Set `CHROME_PATH` to use another browser.
 - **Your own skill wins:** if you already have a skill called `mu-design`, that one is used.
 
@@ -142,7 +146,7 @@ Installed with `mu-setup`: use *Settings → Apps → Installed apps → mu → 
 Mu stores its files in your OS config directory (for example `%APPDATA%\mu\mu\config` on Windows), or in `MU_CONFIG_DIR` if that environment variable is set:
 
 - `theme.json`, `theme-settings.json`, `themes/` — your theme, the library and the pictures they use
-- `mu-design/`, `mu-design-taste.md` — the Mu Design add-on and what it noted about your taste
+- `mu-design/`, `mu-design-taste.md` — the files of Mu Design and what it noted about your taste
 - `config.toml` — Appearance, providers, orchestration, safety, and remote settings
 - `sessions.json` — Saved sessions, transcripts, and backend memory handles
 - `sessions.journal` — What changed since `sessions.json` was last written (folded into it on quit)

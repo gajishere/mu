@@ -529,7 +529,7 @@ impl MuApp {
             .text_color(p.ink_1)
             .child(
                 TitleBar::new().h(px(40.)).bg(p.bg_0).border_color(p.bg_0).child(
-                    div().flex().items_center().gap_2().child(img("icons/mu-logo.png").size(px(16.)).rounded(px(3.)).when(p.is_light, |d| d.bg(rgb(0x1C1C20)))).child(
+                    div().flex().items_center().gap_2().child(self.small_logo(&p)).child(
                         div().text_size(self.fs(12.)).text_color(p.ink_2).child("Set up mu"),
                     ),
                 ),
@@ -935,6 +935,14 @@ impl MuApp {
             .flex_col()
             .child(div().mb(px(8.)).flex().gap(px(8.)).children(themes))
             .children(self.render_background_picker(p, true, cx).map(|picker| div().my(px(8.)).child(picker)))
+            .child(self.setup_setting(
+                "Everything else",
+                "Ready-made themes, pictures, fonts and the color of every part",
+                self.setup_button("setup-studio", ButtonVariant::Secondary, "Open Theme Studio", true, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_theme_studio(window, cx)))
+                    .into_any_element(),
+                p,
+            ))
             .child(self.setup_setting(
                 "Accent color",
                 "Pick one, or type any hex code",

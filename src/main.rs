@@ -2,6 +2,7 @@
 #![cfg_attr(all(feature = "gui-subsystem", not(test)), windows_subsystem = "windows")]
 #![recursion_limit = "512"]
 
+mod app_icon;
 mod automation;
 mod background;
 mod bots;
@@ -49,6 +50,12 @@ use ui::live_layer::LiveShell;
 pub const AFTER_FLAG: &str = "--after";
 /// The installer asks the running mu to finish its step and quit. `mu_setup/install.rs` uses it too.
 const FINISH_FLAG: &str = "--finish-and-quit";
+
+/// The installer asks for the ready-made themes, then says which one to wear. See `ui/theme/for_setup.rs`.
+const LOOKS_FLAG: &str = "--setup-looks";
+const USE_LOOK_FLAG: &str = "--use-look";
+/// Starts with the Theme Studio open.
+const CUSTOMIZE_FLAG: &str = "--customize";
 
 /// GPUI reads this once, when the platform is created, to pick how the window is presented.
 const GPUI_DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
@@ -147,6 +154,17 @@ fn main() {
         background::ask_finish();
         return;
     }
+    if let [flag, what] = args.as_slice()
+        && (flag == LOOKS_FLAG || flag == USE_LOOK_FLAG)
+    {
+        let done = if flag == LOOKS_FLAG { ui::theme::for_setup::write_looks(what.as_ref()) } else { ui::theme::for_setup::use_look(what) };
+        if let Err(e) = done {
+            append_crash_log(&format!("{flag}: {e}\n"));
+            std::process::exit(1);
+        }
+        return;
+    }
+    let customize = args.iter().any(|a| a == CUSTOMIZE_FLAG);
     if let [flag, pid] = args.as_slice()
         && flag == AFTER_FLAG
         && let Ok(pid) = pid.parse()
@@ -183,7 +201,7 @@ fn main() {
     }
     app
         .with_assets(MuAssets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             if let Err(e) = cx.text_system().add_fonts(ui::assets::fonts()) {
                 append_crash_log(&format!("fonts not loaded: {e:#}\n"));
@@ -213,8 +231,11 @@ fn main() {
 
             let wake = background::init();
             LiveShell::watch_text_fields(cx);
-            gpui_kit::open_window(options, cx, |window, cx| {
+            gpui_kit::open_window(options, cx, move |window, cx| {
                 let app = cx.new(|cx| MuApp::new(window, cx));
+                if customize {
+                    app.update(cx, |app, cx| app.open_theme_studio(window, cx));
+                }
                 MuApp::run_in_background(&app, wake, window, cx);
                 cx.new(|cx| LiveShell::new(app, cx))
             })

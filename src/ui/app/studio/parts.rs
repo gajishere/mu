@@ -62,6 +62,12 @@ fn solid(c: Rgba) -> Rgba {
 
 /// The color a token has on screen while it is not set.
 pub(super) fn shown_color(s: &AreaStyle, t: Token) -> Rgba {
+    if t.0 == Area::Logo && t.1 == Role::Accent {
+        return theme::logo::plain_dot(shown_color(s, Token(t.0, Role::Text)), s.palette.signal);
+    }
+    if t.0 == Area::Logo && t.1 == Role::Background {
+        return theme::logo::plain_ground(&s.palette, s.values.get(&Role::Style).and_then(Value::text) == Some("picture"));
+    }
     if let Some(c) = s.values.get(&t.1).and_then(Value::color) {
         return c.rgba();
     }
@@ -114,6 +120,8 @@ impl MuApp {
             (Area::Headings, Role::Weight) => word("600"),
             (_, Role::Weight) => word("400"),
             (_, Role::LineHeight) => Value::Number(155.),
+            (Area::Logo, Role::Radius) => Value::Number(theme::logo::CORNERS),
+            (Area::Logo, Role::Width) => Value::Number(theme::logo::SIZE),
             (_, Role::Opacity | Role::TextSize | Role::RowHeight | Role::Speed | Role::Travel) => Value::Number(100.),
             (_, Role::Angle) => Value::Number(if t.0 == Area::Buttons { 135. } else { 180. }),
             (Area::App, Role::Radius) => Value::Number(look.corner_style.radius_px()),
@@ -393,7 +401,8 @@ impl MuApp {
         let Some(kind) = t.kind() else { return div().into_any_element() };
         let own = s.token_set(t);
         let locked = s.draft.locked.contains(&t);
-        let moved = style.moved.contains(&t.1) && s.readable;
+        // A logo keeps its colors as chosen.
+        let moved = style.moved.contains(&t.1) && s.readable && t.0 != Area::Logo;
         let source = if moved { format!("{}, shifted to stay readable", Self::source(s, t)) } else { Self::source(s, t) };
         let name = div()
             .flex()

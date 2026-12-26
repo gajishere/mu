@@ -45,6 +45,7 @@ pub fn write(doc: &ThemeDocument, preview: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut doc = doc.clone();
     // Only pictures that are used travel along.
     doc.backgrounds.values_mut().filter(|b| b.paint != Paint::Picture).for_each(|b| b.picture = None);
+    doc.logo_picture = doc.shown_logo().cloned();
     let mut files = Vec::new();
     let mut inventory = BTreeMap::new();
     for name in doc.pictures() {
@@ -122,8 +123,13 @@ pub fn read(data: &[u8]) -> Result<Import, String> {
         renamed.insert(name, own.clone());
         kept.insert(own, data);
     }
+    let own_name = |n: String| renamed.get(&n).cloned().or_else(|| assets::is_built_in(&n).then_some(n));
+    if doc.shown_logo().is_some_and(|n| own_name(n.clone()).is_none()) {
+        warnings.push("The picture of the logo is missing; mu's own logo is used.".into());
+    }
+    doc.logo_picture = doc.logo_picture.take().and_then(own_name);
     for b in doc.backgrounds.values_mut() {
-        b.picture = b.picture.take().and_then(|n| renamed.get(&n).cloned().or_else(|| assets::is_built_in(&n).then_some(n)));
+        b.picture = b.picture.take().and_then(own_name);
         if b.paint == Paint::Picture && b.picture.is_none() {
             warnings.push("A background picture is missing; its color is used.".into());
         }
@@ -274,6 +280,8 @@ mod tests {
         let mut d = ThemeDocument { name: "Dusk".into(), ..Default::default() };
         d.tokens.insert(Token(Area::App, Role::Text), Value::Color(Color::rgb(0xf0e0d0)));
         d.backgrounds.insert(Place::App, Backdrop { paint: Paint::Picture, picture: Some("mu-solar.jpg".into()), ..Default::default() });
+        d.tokens.insert(Token(Area::Logo, Role::Style), Value::Text("picture".into()));
+        d.logo_picture = Some("mu-workshop.jpg".into());
         d
     }
 

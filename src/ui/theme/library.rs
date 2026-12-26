@@ -88,6 +88,17 @@ pub fn remove(id: &str) -> Result<(), String> {
     std::fs::remove_file(dir().join(format!("{id}.json"))).map_err(|_| "This theme can't be deleted.".to_string())
 }
 
+/// A look that is in no theme of the library is put there before something replaces it. Returns its name.
+pub fn keep_unsaved(now: &ThemeDocument, all: &[Theme]) -> Option<String> {
+    let same = |t: &Theme| t.doc.tokens == now.tokens && t.doc.backgrounds == now.backgrounds && t.doc.generated == now.generated && t.doc.logo_picture == now.logo_picture;
+    if now.is_plain() || all.iter().any(same) {
+        return None;
+    }
+    let mut doc = now.clone();
+    doc.name = free_name(if doc.name.is_empty() { "My theme" } else { &doc.name }, all);
+    add(&doc).ok().map(|_| doc.name)
+}
+
 pub fn install(import: &Import) -> Result<String, String> {
     for (name, data) in &import.pictures {
         assets::keep(name, data)?;

@@ -47,13 +47,14 @@ pub(super) enum Page {
     Materials,
     Typography,
     Layout,
+    Logo,
     Components,
     Motion,
     Advanced,
 }
 
 impl Page {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Themes,
         Self::Quick,
         Self::Colors,
@@ -61,6 +62,7 @@ impl Page {
         Self::Materials,
         Self::Typography,
         Self::Layout,
+        Self::Logo,
         Self::Components,
         Self::Motion,
         Self::Advanced,
@@ -75,6 +77,7 @@ impl Page {
             Self::Materials => "Materials",
             Self::Typography => "Typography",
             Self::Layout => "Layout",
+            Self::Logo => "Logo",
             Self::Components => "Components",
             Self::Motion => "Motion",
             Self::Advanced => "Advanced",
@@ -90,6 +93,7 @@ impl Page {
             Self::Materials => "icons/layers.svg",
             Self::Typography => "icons/type.svg",
             Self::Layout => "icons/panel-left.svg",
+            Self::Logo => "icons/cat.svg",
             Self::Components => "icons/component.svg",
             Self::Motion => "icons/wind.svg",
             Self::Advanced => "icons/sliders-horizontal.svg",
@@ -192,6 +196,8 @@ pub(super) struct Studio {
     current: Option<String>,
     readable: bool,
     quality: Quality,
+    /// Windows shows the logo too.
+    windows_icon: bool,
     history: History,
     /// Backgrounds a new palette still has to be checked on, once they are drawn with it.
     calm_due: Vec<Place>,
@@ -304,6 +310,7 @@ impl Studio {
             current: app.look.settings.projects.get(&app.project_key()).cloned().or_else(|| app.look.settings.current.clone()),
             readable: app.look.settings.readable,
             quality: app.look.settings.quality,
+            windows_icon: app.look.settings.windows_icon,
             history: History::default(),
             calm_due: Vec::new(),
             calmed: Default::default(),
@@ -363,6 +370,10 @@ impl Studio {
         if self.comparing { rules } else { Rules { readable: self.readable, quality: self.quality } }
     }
 
+    pub(super) fn windows_icon(&self) -> bool {
+        self.windows_icon
+    }
+
     pub(super) fn is_dragging(&self) -> bool {
         self.grip.is_some()
     }
@@ -399,7 +410,7 @@ impl Studio {
     }
 
     fn is_changed(&self, app: &MuApp) -> bool {
-        self.draft != self.opening || self.readable != app.look.settings.readable || self.quality != app.look.settings.quality
+        self.draft != self.opening || self.readable != app.look.settings.readable || self.quality != app.look.settings.quality || self.windows_icon != app.look.settings.windows_icon
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -435,6 +446,10 @@ impl Studio {
             Page::Materials => doc.tokens.retain(|t, _| t.0 != surface || !pages::is_surface(t.1)),
             Page::Typography => doc.tokens.retain(|t, _| t.0 != letters || !words(t)),
             Page::Layout => doc.tokens.retain(|t, _| !pages::LAYOUT.contains(&(t.0, t.1))),
+            Page::Logo => {
+                doc.tokens.retain(|t, _| t.0 != Area::Logo);
+                doc.logo_picture = None;
+            }
             Page::Components => doc.tokens.retain(|t, _| t.0 != part),
             Page::Motion => doc.tokens.retain(|t, _| !matches!(t.1, Role::Motion | Role::Speed | Role::Travel | Role::Easing)),
         }
@@ -560,7 +575,7 @@ impl Studio {
 }
 
 impl MuApp {
-    pub(super) fn open_theme_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_theme_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.studio.is_some() {
             return;
         }
@@ -658,9 +673,9 @@ impl MuApp {
     /// Saves the draft and closes. The preview stays as it is.
     fn apply_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = &self.studio else { return };
-        let (draft, current, readable, quality) = (s.draft.clone(), s.current.clone(), s.readable, s.quality);
-        let old = (self.look.settings.readable, self.look.settings.quality);
-        (self.look.settings.readable, self.look.settings.quality) = (readable, quality);
+        let (draft, current, readable, quality, icon) = (s.draft.clone(), s.current.clone(), s.readable, s.quality, s.windows_icon);
+        let old = (self.look.settings.readable, self.look.settings.quality, self.look.settings.windows_icon);
+        (self.look.settings.readable, self.look.settings.quality, self.look.settings.windows_icon) = (readable, quality, icon);
         let key = self.project_key();
         let done = if self.look.settings.projects.contains_key(&key) {
             self.apply_to_project(&key, &draft)
@@ -675,7 +690,7 @@ impl MuApp {
                 self.status_notice = Some("Your look is saved.".into());
             }
             Err(e) => {
-                (self.look.settings.readable, self.look.settings.quality) = old;
+                (self.look.settings.readable, self.look.settings.quality, self.look.settings.windows_icon) = old;
                 self.studio(cx, |s| s.warn(e));
             }
         }

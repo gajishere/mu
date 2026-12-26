@@ -424,7 +424,7 @@ const SETTINGS_INDEX: &[SettingEntry] = &[
     se("set-keep-running", SettingsTab::Safety, "Keep running when closed", "Closing the window hides mu and lets your sessions finish. Open it again or quit it from the icon beside the clock.", "background tray close quit exit minimize hide keep running"),
     se("set-protected", SettingsTab::Safety, "Protected file globs", "", "protected files env pem git secrets"),
     // Tabs that used to show everything while searching: one entry per section
-    se("mu-design", SettingsTab::McpSkills, "Mu Design", "Designs, builds and polishes web pages in several passes. More workers use more of your plan.", "mu design addon add-on skill web page website landing visual worker taste node chrome"),
+    se("mu-design", SettingsTab::McpSkills, "Mu Design", "Agents use it by themselves when you ask for a web page, app screen or form. More workers use more of your plan.", "mu design skill web page website landing visual worker taste node chrome"),
     se("mcp-servers", SettingsTab::McpSkills, "MCP Servers (forwarded via mcp-servers.json)", "", "mcp servers model context protocol tools command args stdio add"),
     se("mcp-skills", SettingsTab::McpSkills, "Universal /slash Skills", "", "skills slash commands prompts discovered custom rescan add"),
     se("automations", SettingsTab::Automations, "Scheduled Background Automations", "Run recurring agent checks in the background with Windows toast alerts when done.", "automations schedule scheduled recurring cron interval jobs timer run now"),
@@ -13486,22 +13486,7 @@ impl MuApp {
                         .flex_col()
                         .items_center()
                         .gap_3()
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .opacity(0.9)
-                                .when(p.is_light, |d| {
-                                    d.size(px(40.)).rounded(crate::ui::palette::corner(9.)).bg(rgb(0x1C1C20))
-                                })
-                                .child(
-                                    img("icons/mu-logo.png")
-                                        .size(px(if p.is_light { 32. } else { 36. }))
-                                        .rounded(crate::ui::palette::corner(8.)),
-                                ),
-                        )
+                        .child(self.logo(f32::MAX, &p))
                         .child(
                             div()
                                 .text_size(self.fs(15.))
@@ -25080,10 +25065,11 @@ impl Render for MuApp {
         perf_bench::note_mu_render();
         let frame_perf_start = runtime_perf::frame_perf_enabled().then(std::time::Instant::now);
         crate::ui::live_layer::begin_root_redraw(cx.entity_id());
-        if self.setup.open {
+        self.sync_look(window, cx);
+        // The Theme Studio opens from the setup too, and shows the window behind it.
+        if self.setup.open && self.studio.is_none() {
             return self.render_setup(window, cx);
         }
-        self.sync_look(window, cx);
         crate::ui::theme::begin_regions();
         window.set_smooth_wheel(crate::ui::transcript_nav::should_animate_scroll(
             self.reduced_motion,

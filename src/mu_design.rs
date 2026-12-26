@@ -1,5 +1,4 @@
-//! The add-on "Mu Design": a skill for web pages that ships with mu and is off until the user turns
-//! it on. Its files live in `<config>/mu-design/`, written by mu; what the user likes is kept next to
+//! "Mu Design": a skill for web pages that is part of mu. Its files live in `<config>/mu-design/`, written by mu; what the user likes is kept next to
 //! them in `mu-design-taste.md`, which mu only creates and never overwrites.
 
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ use std::time::Duration;
 use crate::config::MuConfig;
 
 pub const NAME: &str = "mu-design";
-/// The add-on's folder in mu's config folder.
+/// Its folder in mu's config folder.
 const FOLDER: &str = "mu-design";
 const TASTE: &str = "mu-design-taste.md";
 /// What the scripts call their browser's profile folder, before six random characters.
@@ -28,17 +27,16 @@ const FILES: [(&str, &str); 7] = [
 
 static ON: AtomicBool = AtomicBool::new(false);
 
+/// Whether its files are in place. False only when they could not be written, and in tests.
 pub fn is_on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// Follows the switch in the settings. Turning it on writes the files, or refreshes them after an update.
-pub fn set_on(on: bool) -> std::io::Result<()> {
-    if on {
-        write_files(&MuConfig::config_dir())?;
-        sweep_soon();
-    }
-    ON.store(on, Ordering::Relaxed);
+/// Writes the files, or refreshes them after an update.
+pub fn start() -> std::io::Result<()> {
+    write_files(&MuConfig::config_dir())?;
+    sweep_soon();
+    ON.store(true, Ordering::Relaxed);
     Ok(())
 }
 
@@ -67,7 +65,7 @@ fn write_files(config: &Path) -> std::io::Result<()> {
 }
 
 /// Whether `rest`, a path below mu's config folder in lower case, is one an agent needs for the
-/// add-on. Only these exact files: what else is in the folder stays protected.
+/// skill. Only these exact files: what else is in the folder stays protected.
 pub fn agent_may_open(rest: &[String]) -> bool {
     rest == [TASTE] || is_own_file(rest)
 }
@@ -87,7 +85,7 @@ pub fn open_paths() -> impl Iterator<Item = String> {
 // What the lead is told
 // ---------------------------------------------------------------------------------------------
 
-/// The line about the add-on in the lead's instructions; empty when it is off. Blocking: looks for a
+/// The line about it in the lead's instructions; empty without its files. Blocking: looks for a
 /// skill of the user's own with the same name, which wins.
 pub fn note(workspace: Option<&Path>, workers: bool) -> String {
     if !is_on() || MuConfig::load_mcp_and_skills().1.iter().any(|s| s.name.eq_ignore_ascii_case(NAME)) {
@@ -117,7 +115,7 @@ fn note_text(dir: &Path, own: bool, workers: bool) -> String {
 // What the scripts need
 // ---------------------------------------------------------------------------------------------
 
-/// The browser for the scripts, unless the user has chosen one. `None` when the add-on is off.
+/// The browser for the scripts, unless the user has chosen one. `None` without the skill's files.
 pub fn chrome_path() -> Option<&'static Path> {
     static FOUND: OnceLock<Option<PathBuf>> = OnceLock::new();
     if !is_on() || std::env::var_os("CHROME_PATH").is_some_and(|p| !p.is_empty()) {

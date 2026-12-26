@@ -1,4 +1,4 @@
-//! The "Mu Design" add-on on screen: its switch and taste file in Settings, the card that offers to
+//! "Mu Design" on screen: its state and taste file in Settings, the card that offers to
 //! add workers, and pictures inside a question card.
 
 use super::*;
@@ -59,46 +59,15 @@ fn visual_worker(lead: &AgentNode, n: u8) -> AgentNode {
 
 impl MuApp {
     // -----------------------------------------------------------------------
-    // The switch
+    // Settings
     // -----------------------------------------------------------------------
 
-    /// At startup: refreshes the add-on's files after an update.
+    /// At startup: puts the skill's files in place, or refreshes them after an update.
     pub(super) fn start_mu_design(&mut self, cx: &mut Context<Self>) {
-        if self.config.addons.mu_design {
-            if let Err(e) = mu_design::set_on(true) {
-                self.status_notice = Some(format!("Mu Design could not write its files: {e}"));
-            }
-            self.look_for_requirements(cx);
-        }
-    }
-
-    fn switch_mu_design(&mut self, on: bool, cx: &mut Context<Self>) {
-        if let Err(e) = mu_design::set_on(on) {
+        if let Err(e) = mu_design::start() {
             self.status_notice = Some(format!("Mu Design could not write its files: {e}"));
-            cx.notify();
-            return;
         }
-        self.config.addons.mu_design = on;
-        let _ = self.save_config();
-        // Agents started from now on know the browser; one at work is left alone.
-        let _guard = self.runtime.enter();
-        for s in self.sessions.iter().filter(|s| !self.active_runs.contains_key(&s.id)) {
-            self.backend_pool.evict_session(&s.id);
-        }
-        drop(_guard);
-        // Gone from the list at once; the scan brings back what the user's folders hold.
-        self.discovered_skills.retain(|s| s.source != "mu");
-        self.skills_cache_dirty = true;
-        self.slash_catalog_dirty = true;
-        self.discovered_skills_dir = None;
-        self.ensure_workspace_files_indexed(cx);
-        self.mu_design.missing = None;
-        self.mu_design.sure = false;
-        if on {
-            self.look_for_requirements(cx);
-        }
-        self.remote_tracker.mark_dirty();
-        cx.notify();
+        self.look_for_requirements(cx);
     }
 
     fn look_for_requirements(&mut self, cx: &mut Context<Self>) {
@@ -129,7 +98,6 @@ impl MuApp {
     pub(super) fn render_mu_design_row(&self, sr: &SettingRow, divider: bool, cx: &mut Context<Self>) -> AnyElement {
         use crate::ui::primitives::ButtonVariant::{Danger, Secondary};
         let p = self.palette();
-        let on = self.config.addons.mu_design;
         let interactive = crate::ui::a11y::settings_controls_interactive(self.settings_open);
         let button = |id: &'static str, variant, label: &'static str, say: &'static str| {
             crate::ui::a11y::a11y_button(
@@ -143,7 +111,7 @@ impl MuApp {
         let own = self.discovered_skills.iter().chain(&self.skills).any(|s| s.source != "mu" && s.name.eq_ignore_ascii_case(mu_design::NAME));
         let state: Vec<AnyElement> = match &self.mu_design.missing {
             None => vec![line("Looking for Node and a browser\u{2026}".into(), p.ink_3).into_any_element()],
-            Some(m) if !m.is_empty() => m.iter().map(|t| line(t.clone(), p.warn_fg).into_any_element()).collect(),
+            Some(m) if !m.is_empty() => m.iter().map(|t| line(format!("{t} Everything else in mu works without it."), p.ink_2).into_any_element()).collect(),
             Some(_) if own => vec![line("Your own mu-design skill is used instead of the one that comes with mu.".into(), p.ink_2).into_any_element()],
             Some(_) => vec![line("Ready. Ask for a page, or type /mu-design.".into(), p.ink_2).into_any_element()],
         };
@@ -159,62 +127,46 @@ impl MuApp {
             .child(
                 div()
                     .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_size(crate::ui::theme::ts(13.)).font_medium().text_color(p.ink_1).child(sr.title_el(&p)))
+                    .child(div().text_size(crate::ui::theme::ts(12.)).text_color(p.ink_3).child(sr.desc_el(&p)))
+                    .children(sr.hint_el(&p)),
+            )
+            .children(state)
+            .child(
+                div()
+                    .flex()
                     .items_center()
                     .justify_between()
                     .gap_4()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(div().text_size(crate::ui::theme::ts(13.)).font_medium().text_color(p.ink_1).child(sr.title_el(&p)))
-                            .child(div().text_size(crate::ui::theme::ts(12.)).text_color(p.ink_3).child(sr.desc_el(&p)))
-                            .children(sr.hint_el(&p)),
+                        div().flex_1().min_w_0().child(if sure {
+                            line("Delete everything it noted about your taste? This can't be undone.".into(), p.ink_2)
+                        } else {
+                            line("Your taste: what you said about earlier pages. It stays on this PC.".into(), p.ink_3)
+                        }),
                     )
-                    .child(self.render_toggle_switch(
-                        "mu-design-switch",
-                        "Mu Design",
-                        on,
-                        cx.listener(move |this, _, _, cx| this.switch_mu_design(!on, cx)),
-                    )),
-            )
-            .when(on, |d| {
-                d.children(state).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(
-                            div().flex_1().min_w_0().child(if sure {
-                                line("Delete everything it noted about your taste? This can't be undone.".into(), p.ink_2)
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .gap_2()
+                            .child(if sure {
+                                button("taste-keep", Secondary, "Keep", "Keep the taste file").on_click(cx.listener(|this, _, _, cx| {
+                                    this.mu_design.sure = false;
+                                    cx.notify();
+                                }))
                             } else {
-                                line("Your taste: what you said about earlier pages. It stays on this PC.".into(), p.ink_3)
-                            }),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .flex()
-                                .gap_2()
-                                .child(if sure {
-                                    button("taste-keep", Secondary, "Keep", "Keep the taste file").on_click(cx.listener(|this, _, _, cx| {
-                                        this.mu_design.sure = false;
-                                        cx.notify();
-                                    }))
-                                } else {
-                                    button("taste-open", Secondary, "Open", "Open the taste file")
-                                        .on_click(cx.listener(|_, _, _, cx| cx.open_with_system(&mu_design::taste_file())))
-                                })
-                                .child(
-                                    button("taste-clear", if sure { Danger } else { Secondary }, "Clear", "Clear the taste file")
-                                        .on_click(cx.listener(|this, _, _, cx| this.clear_taste(cx))),
-                                ),
-                        ),
-                )
-            })
+                                button("taste-open", Secondary, "Open", "Open the taste file")
+                                    .on_click(cx.listener(|_, _, _, cx| cx.open_with_system(&mu_design::taste_file())))
+                            })
+                            .child(
+                                button("taste-clear", if sure { Danger } else { Secondary }, "Clear", "Clear the taste file")
+                                    .on_click(cx.listener(|this, _, _, cx| this.clear_taste(cx))),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 

@@ -246,7 +246,7 @@ pub fn provider_svg_path(provider: Provider) -> &'static str {
 pub struct MuAssets;
 
 // The kit brings these only on request.
-gpui_kit::assets::icon_assets!(MoreIcons, [Component, Crosshair, Layers, LockOpen, Lock, MessagesSquare, RotateCcw, SlidersHorizontal, SwatchBook, Type, WandSparkles, Wind, X]);
+gpui_kit::assets::icon_assets!(MoreIcons, [Cat, Component, Crosshair, Layers, LockOpen, Lock, MessagesSquare, RotateCcw, SlidersHorizontal, SwatchBook, Type, WandSparkles, Wind, X]);
 
 impl AssetSource for MuAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {

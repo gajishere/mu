@@ -131,8 +131,162 @@ pub fn close_mu(dir: &Path) {
     powershell(&format!("{FIND_MU} | Stop-Process -Force; Start-Sleep -Milliseconds 400"), &dir.join("mu.exe"));
 }
 
-pub fn launch_mu(dir: &Path) {
-    let _ = Command::new(dir.join("mu.exe")).current_dir(dir).creation_flags(DETACHED_PROCESS).spawn();
+/// Opens mu, with its Theme Studio when the user wants to change everything.
+pub fn launch_mu(dir: &Path, customize: bool) {
+    let mut mu = Command::new(dir.join("mu.exe"));
+    if customize {
+        mu.arg("--customize");
+    }
+    // Programs installed a moment ago are not on this process's own PATH.
+    let _ = mu.env("PATH", path_now()).current_dir(dir).creation_flags(DETACHED_PROCESS).spawn();
+}
+
+// ---- themes: asked from the mu that was just installed (`ui/theme/for_setup.rs`) ----
+
+#[derive(Clone, Copy, serde::Deserialize)]
+pub struct Colors {
+    pub base: u32,
+    pub raised: u32,
+    pub hover: u32,
+    pub line: u32,
+    pub ink_1: u32,
+    pub ink_2: u32,
+    pub ink_3: u32,
+    pub accent: u32,
+    pub accent_fg: u32,
+}
+
+#[derive(Clone, serde::Deserialize)]
+pub struct Look {
+    pub id: String,
+    pub name: String,
+    pub colors: Colors,
+    #[serde(skip)]
+    pub picture: PathBuf,
+}
+
+#[derive(Clone, Default, serde::Deserialize)]
+pub struct Looks {
+    pub current: Option<String>,
+    pub looks: Vec<Look>,
+}
+
+/// The ready-made themes; none when mu could not draw them, and then nothing is offered.
+pub fn looks(dir: &Path) -> Looks {
+    let to = std::env::temp_dir().join(format!("mu-setup-looks-{}", std::process::id()));
+    let drawn = Command::new(dir.join("mu.exe")).arg("--setup-looks").arg(&to).status().is_ok_and(|s| s.success());
+    let read = || serde_json::from_str::<Looks>(&std::fs::read_to_string(to.join("looks.json")).ok()?).ok();
+    let mut all = if drawn { read().unwrap_or_default() } else { Looks::default() };
+    for l in &mut all.looks {
+        l.picture = to.join(format!("{}.png", l.id));
+    }
+    all
+}
+
+pub fn use_look(dir: &Path, id: &str) -> bool {
+    Command::new(dir.join("mu.exe")).args(["--use-look", id]).status().is_ok_and(|s| s.success())
+}
+
+pub fn forget_looks() {
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!("mu-setup-looks-{}", std::process::id())));
+}
+
+// ---- free programs mu works with ----
+
+/// One mu can use and this PC lacks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Need {
+    pub name: &'static str,
+    pub why: &'static str,
+    /// Its name for winget, and where to get it without.
+    id: &'static str,
+    pub page: &'static str,
+}
+
+const NODE: Need = Need { name: "Node.js", why: "Needed by most of the AI tools", id: "OpenJS.NodeJS.LTS", page: "https://nodejs.org/en/download" };
+const GIT: Need = Need { name: "Git", why: "Lets you review and undo what agents change", id: "Git.Git", page: "https://git-scm.com/downloads/win" };
+const BROWSER: Need = Need { name: "Google Chrome", why: "For web pages, screenshots and PDFs", id: "Google.Chrome", page: "https://www.google.com/chrome/" };
+
+/// The PATH as Windows has it now, with this process's own entries after it.
+fn path_now() -> std::ffi::OsString {
+    let read = |root, key: &str| RegKey::predef(root).open_subkey(key).and_then(|k| k.get_value::<String, _>("Path")).unwrap_or_default();
+    let set = format!("{};{}", read(HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"), read(HKEY_CURRENT_USER, "Environment"));
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for d in std::env::split_paths(&expand(&set)).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())) {
+        if !d.as_os_str().is_empty() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// `%NAME%` replaced by its value; an unknown one stays as it is.
+fn expand(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('%') {
+        out += before;
+        match after.split_once('%').and_then(|(name, more)| Some((std::env::var(name).ok()?, more))) {
+            Some((value, more)) => {
+                out += &value;
+                rest = more;
+            }
+            None => {
+                out.push('%');
+                rest = after;
+            }
+        }
+    }
+    out + rest
+}
+
+fn find(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&path_now()).map(|d| d.join(program)).find(|p| p.is_file())
+}
+
+fn node_is_new_enough(version: &str) -> bool {
+    version.trim().trim_start_matches('v').split('.').next().and_then(|m| m.parse::<u32>().ok()).is_some_and(|m| m >= 22)
+}
+
+fn has(need: &Need) -> bool {
+    let bases = || ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"].iter().filter_map(std::env::var_os).map(PathBuf::from);
+    match need.name {
+        "Node.js" => find("node.exe")
+            .and_then(|p| Command::new(p).arg("--version").creation_flags(CREATE_NO_WINDOW).output().ok())
+            .is_some_and(|o| node_is_new_enough(&String::from_utf8_lossy(&o.stdout))),
+        "Git" => find("git.exe").is_some() || bases().any(|b| b.join(r"Git\cmd\git.exe").is_file() || b.join(r"Programs\Git\cmd\git.exe").is_file()),
+        _ => bases().any(|b| [r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe", r"Chromium\Application\chrome.exe"].iter().any(|p| b.join(p).is_file())),
+    }
+}
+
+/// `MU_SETUP_NEEDS=Git,Node.js` in a test pretends these are missing, and gets nothing.
+fn pretended() -> Option<String> {
+    test_mode().then(|| std::env::var("MU_SETUP_NEEDS").ok()).flatten()
+}
+
+pub fn missing() -> Vec<Need> {
+    let pretend = pretended();
+    [NODE, GIT, BROWSER].into_iter().filter(|n| pretend.as_ref().map_or_else(|| !has(n), |p| p.split(',').any(|x| x == n.name))).collect()
+}
+
+pub fn can_download() -> bool {
+    find("winget.exe").is_some()
+}
+
+/// Downloads and installs one, from its own maker through Windows' package manager. Windows may ask for permission.
+pub fn get(need: &Need) -> Result<(), String> {
+    if pretended().is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        return if std::env::var_os("MU_SETUP_FAIL").is_some() { Err("It didn't install (test).".into()) } else { Ok(()) };
+    }
+    let winget = find("winget.exe").ok_or("Windows' package manager is missing.")?;
+    let out = Command::new(winget)
+        .args(["install", "-e", "--id", need.id, "--source", "winget", "--silent", "--disable-interactivity", "--accept-package-agreements", "--accept-source-agreements"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| e.to_string())?;
+    // It also "fails" when Windows wants a restart: what counts is whether the program is there.
+    if has(need) { Ok(()) } else { Err(format!("It didn't install (code {:X}).", out.status.code().unwrap_or(-1))) }
 }
 
 // ---- install ----
@@ -333,4 +487,22 @@ pub fn schedule_cleanup(dir: &Path) {
         // Not DETACHED_PROCESS: PowerShell exits at once without a console.
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_entries_are_expanded_and_unknown_ones_kept() {
+        let root = std::env::var("SystemRoot").unwrap();
+        assert_eq!(expand(r"%SystemRoot%\x;C:\a;%no such%;100%"), format!(r"{root}\x;C:\a;%no such%;100%"));
+        assert!(find("cmd.exe").is_some());
+    }
+
+    #[test]
+    fn an_old_node_counts_as_missing() {
+        assert!(node_is_new_enough("v22.0.0\n") && node_is_new_enough("v26.15.1"));
+        assert!(!node_is_new_enough("v20.11.1") && !node_is_new_enough(""));
+    }
 }

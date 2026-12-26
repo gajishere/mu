@@ -10,13 +10,14 @@ use std::time::Duration;
 use gpui_kit::component::StyledExt as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, RenderImage, Rgba, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, RenderImage, Rgba, StatefulInteractiveElement as _, Styled as _, Window, div, img, px, rgb,
 };
 
 use super::MuApp;
 use crate::config::AppearanceSettings;
 use crate::ui::palette::apply_gpui_theme;
 use crate::ui::theme::document::{Backdrop, Foundation, Paint, Place, ThemeDocument};
+use crate::ui::theme::logo::{self, Logo};
 use crate::ui::theme::tokens::{Area, Color, Role, Token, Value};
 use crate::ui::theme::{self, Shown, library, paint, resolve, store};
 
@@ -35,9 +36,28 @@ pub(super) struct Look {
     pub(super) library: Rc<Vec<library::Theme>>,
     project: Option<(String, Rc<ThemeDocument>)>,
     jobs: BTreeMap<Place, Job>,
+    /// The user's logo as drawn last, and what it was drawn from.
+    logo: Option<LogoShown>,
+    /// The newest request: the theme's revision, the side in pixels, and mu's own as the icon.
+    logo_job: Option<((u64, u32, bool), bool)>,
+    /// The theme whose logo Windows shows, and whether it may.
+    windows_icon: Option<(Rc<ThemeDocument>, bool)>,
     /// Pictures no longer shown; released once a frame without them was drawn.
     pub(super) retired: Vec<Arc<RenderImage>>,
 }
+
+struct LogoShown {
+    of: Logo,
+    /// What the icons show: mu's own while the Studio's switch for Windows is off.
+    icon: Logo,
+    side: u32,
+    window: Arc<RenderImage>,
+    /// As Windows icons, in `ICON_SIDES`.
+    icons: Vec<Arc<RenderImage>>,
+}
+
+/// The sizes Windows mostly shows an icon in, px.
+pub(super) const ICON_SIDES: [f32; 3] = [48., 32., 16.];
 
 struct Job {
     /// What is being drawn, or was drawn last.
@@ -64,6 +84,9 @@ impl Look {
             library: Rc::new(library::all()),
             project: None,
             jobs: BTreeMap::new(),
+            logo: None,
+            logo_job: None,
+            windows_icon: None,
             retired: Vec::new(),
         };
         (me, notice)
@@ -72,6 +95,10 @@ impl Look {
     pub(super) fn on(&self) -> bool {
         self.settings.enabled && !self.bypass
     }
+}
+
+fn logo_size(doc: &ThemeDocument) -> f32 {
+    doc.tokens.get(&Token(Area::Logo, Role::Width)).and_then(Value::number).unwrap_or(logo::SIZE)
 }
 
 /// The values a changed setting replaces, so that the settings always show what is on.
@@ -161,7 +188,7 @@ impl MuApp {
         if self.look.saved.foundation != now {
             let mut doc = (*self.look.saved).clone();
             let old = doc.foundation.clone();
-            if (old.theme, &old.surface_hex, old.custom_surface) != (now.theme, &now.surface_hex, now.custom_surface) && !doc.is_plain() {
+            if (old.theme, &old.surface_hex, old.custom_surface) != (now.theme, &now.surface_hex, now.custom_surface) && !doc.is_only_logo() {
                 self.keep_unsaved_look();
                 doc = ThemeDocument::of(&self.config.appearance);
                 self.look.settings.current = None;
@@ -193,6 +220,8 @@ impl MuApp {
             apply_gpui_theme(&self.look.effective, cx);
         }
         self.sync_backgrounds(&doc, window, cx);
+        self.sync_logo(&doc, window, cx);
+        self.sync_windows_icon(cx);
         if !self.look.settled {
             self.look.settled = true;
             // Drawn for a few seconds: the theme is not what keeps mu from starting.
@@ -202,6 +231,121 @@ impl MuApp {
             })
             .detach();
         }
+    }
+
+    /// Draws the logo when the theme has one of its own. The Studio shows mu's own as an icon too.
+    fn sync_logo(&mut self, doc: &Rc<ThemeDocument>, window: &mut Window, cx: &mut Context<Self>) {
+        let own = doc.tokens.contains_key(&Token(Area::Logo, Role::Style));
+        if !own && self.studio.is_none() {
+            if let Some(old) = self.look.logo.take() {
+                self.look.retired.extend(old.icons.into_iter().chain([old.window]));
+            }
+            self.look.logo_job = None;
+            return;
+        }
+        let scale = window.scale_factor();
+        let side = (logo_size(doc) * scale).round() as u32;
+        let own_icon = self.studio.as_ref().is_some_and(|s| !s.windows_icon());
+        let key = (theme::revision(), side, own_icon);
+        if self.look.logo_job.is_some_and(|(have, running)| have == key || running) {
+            return;
+        }
+        let of = Logo::of(doc, &theme::style_now(Area::App).palette);
+        let icon = if own_icon { Logo::classic() } else { of.clone() };
+        let same = self.look.logo.as_ref().is_some_and(|l| l.of == of && l.icon == icon && l.side == side);
+        self.look.logo_job = Some((key, !same));
+        if same {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let (logo, tile) = (of.clone(), icon.clone());
+            let drawn = cx
+                .background_executor()
+                .spawn(async move {
+                    let icons = tile.icons(&ICON_SIDES.map(|s| (s * scale).round() as u32))?;
+                    Some((logo.draw(side)?, icons))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match &mut this.look.logo_job {
+                    Some((_, running)) => *running = false,
+                    None => return,
+                }
+                let image = |mut img: image::RgbaImage| {
+                    img.pixels_mut().for_each(|p| p.0.swap(0, 2));
+                    Arc::new(RenderImage::new(vec![image::Frame::new(img)]))
+                };
+                let new = drawn.map(|(window, icons)| LogoShown { of, icon, side, window: image(window), icons: icons.into_iter().map(image).collect() });
+                if let Some(old) = std::mem::replace(&mut this.look.logo, new) {
+                    this.look.retired.extend(old.icons.into_iter().chain([old.window]));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Gives Windows the logo of the user's theme, or takes it back. Not while the Studio tries things out.
+    fn sync_windows_icon(&mut self, cx: &mut Context<Self>) {
+        let on = self.look.settings.windows_icon && self.look.on();
+        if self.studio.is_some() || self.look.windows_icon.as_ref().is_some_and(|(doc, was)| *was == on && (!on || Rc::ptr_eq(doc, &self.look.saved))) {
+            return;
+        }
+        self.look.windows_icon = Some((self.look.saved.clone(), on));
+        let (doc, look) = ((*self.look.saved).clone(), self.config.appearance.clone());
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    let ico = on.then(|| {
+                        let all = resolve::Resolved::new(&doc, &look, resolve::Rules { readable: true, ..Default::default() }, &resolve::Spots::new());
+                        Some(Logo::of(&doc, &all.area(Area::App).palette)).filter(|l| !l.is_classic()).and_then(|l| l.ico())
+                    });
+                    crate::app_icon::put_on(ico.flatten())
+                })
+                .await;
+            if let Err(e) = done {
+                let _ = this.update(cx, |this, cx| {
+                    this.status_notice = Some(e);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The logo on the start page, no larger than `most`.
+    pub(super) fn logo(&self, most: f32, p: &crate::ui::palette::OledPalette) -> AnyElement {
+        let size = logo_size(&theme::document()).min(most);
+        match self.look.logo.as_ref().filter(|l| !l.of.is_classic()) {
+            Some(l) => img(l.window.clone()).flex_shrink_0().size(px(size)).into_any_element(),
+            None => {
+                let k = size / logo::SIZE;
+                let corner = |r: f32| crate::ui::palette::corner(r * k);
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(0.9)
+                    .when(p.is_light, |d| d.size(px(40. * k)).rounded(corner(9.)).bg(rgb(0x1C1C20)))
+                    .child(img("icons/mu-logo.png").size(px(k * if p.is_light { 32. } else { 36. })).rounded(corner(8.)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// The same, small, beside a title.
+    pub(super) fn small_logo(&self, p: &crate::ui::palette::OledPalette) -> AnyElement {
+        match self.look.logo.as_ref().filter(|l| !l.of.is_classic()).and_then(|l| l.icons.last()) {
+            Some(i) => img(i.clone()).size(px(16.)).into_any_element(),
+            None => img("icons/mu-logo.png").size(px(16.)).rounded(px(3.)).when(p.is_light, |d| d.bg(rgb(0x1C1C20))).into_any_element(),
+        }
+    }
+
+    /// The logo as Windows icons, large to small, once they are drawn.
+    pub(super) fn logo_icons(&self) -> &[Arc<RenderImage>] {
+        self.look.logo.as_ref().map_or(&[], |l| &l.icons)
     }
 
     fn sync_backgrounds(&mut self, doc: &Rc<ThemeDocument>, window: &mut Window, cx: &mut Context<Self>) {
@@ -297,16 +441,8 @@ impl MuApp {
 
     /// A look that is in no theme of the library is put there before something replaces it.
     pub(super) fn keep_unsaved_look(&mut self) {
-        let now = &self.look.saved;
-        let same = |t: &library::Theme| t.doc.tokens == now.tokens && t.doc.backgrounds == now.backgrounds && t.doc.generated == now.generated;
-        if now.is_plain() || self.look.library.iter().any(same) {
-            return;
-        }
-        let mut doc = (**now).clone();
-        let name = if doc.name.is_empty() { "My theme" } else { &doc.name };
-        doc.name = library::free_name(name, &self.look.library);
-        if library::add(&doc).is_ok() {
-            self.status_notice = Some(format!("Your look was kept in the library as “{}”.", doc.name));
+        if let Some(name) = library::keep_unsaved(&self.look.saved, &self.look.library) {
+            self.status_notice = Some(format!("Your look was kept in the library as “{name}”."));
             self.reload_library();
         }
     }

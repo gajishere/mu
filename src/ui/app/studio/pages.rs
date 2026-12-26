@@ -194,6 +194,7 @@ impl MuApp {
             Page::Materials => self.page_materials(s, p, cx),
             Page::Typography => self.page_typography(s, p, cx),
             Page::Layout => self.page_layout(s, p, cx),
+            Page::Logo => self.page_logo(s, p, cx),
             Page::Components => self.page_components(s, p, cx),
             Page::Motion => self.page_motion(s, p, window, cx),
             Page::Advanced => self.page_advanced(s, p, cx),
@@ -1959,6 +1960,99 @@ impl MuApp {
         rows
     }
 
+    // ---------------------------------------------------------------- logo
+
+    fn page_logo(&self, s: &Studio, p: &OledPalette, cx: &Context<Self>) -> Rows {
+        let q = theme::style_now(Area::App).palette;
+        let caption = |text: &'static str| div().text_size(px(11.)).text_color(p.ink_3).child(text);
+        let show = |ground: gpui_kit::Rgba| div().w_full().h(px(118.)).rounded(px(9.)).border_1().border_color(p.line).bg(ground).overflow_hidden().flex().items_center().justify_center().gap(px(14.));
+        // Windows' own dark or light, not the theme's.
+        let taskbar = gpui_kit::rgb(if p.is_light { 0xE8EBF0 } else { 0x202124 });
+        let icons = self.logo_icons().iter().zip(super::super::look::ICON_SIDES).map(|(i, side)| gpui_kit::img(i.clone()).flex_shrink_0().size(px(side)));
+        let side = |t: gpui_kit::Div, text| div().flex_1().min_w_0().flex().flex_col().gap(px(5.)).child(t).child(caption(text));
+        let mut rows: Rows = vec![
+            div().w_full().flex().gap(px(10.)).child(side(show(q.ui.base).child(self.logo(92., &q)), "In mu")).child(side(show(taskbar).children(icons), "In Windows")).into_any_element(),
+        ];
+        let style = Token(Area::Logo, Role::Style);
+        let picture = s.draft.shown_logo().is_some();
+        let now = match self.value_now(s, style).text() {
+            Some("colors") => "colors",
+            _ if picture => "picture",
+            _ => "classic",
+        };
+        rows.push(self.chips("logo", vec![("classic", "Original"), ("colors", "Colors"), ("picture", "Your picture")], now, p, cx, move |this, to, cx| {
+            if to == "picture" && this.studio.as_ref().is_some_and(|s| s.draft.logo_picture.is_none()) {
+                this.choose_logo(cx);
+                return;
+            }
+            this.studio(cx, |s| {
+                s.set(style, Value::Text(to.into()));
+                s.history.finish();
+                s.picker = None;
+            });
+        }));
+        if picture {
+            rows.push(self.st_button("other-logo", "Choose another picture…", false, p).self_start().on_click(cx.listener(|this, _, _, cx| this.choose_logo(cx))).into_any_element());
+        }
+        let area = theme::style_now(Area::Logo);
+        let row = |r: Role, label: &'static str| self.st_named_row(s, &area, Token(Area::Logo, r), label.into(), p, cx);
+        if now == "colors" {
+            rows.push(row(Role::Text, "Letter"));
+            rows.push(row(Role::Accent, "Dot"));
+        }
+        if now != "classic" {
+            rows.push(row(Role::Background, "Background"));
+            rows.push(row(Role::Radius, "Corners"));
+        }
+        rows.push(row(Role::Width, "Size in mu"));
+        // mu's own logo is the icon already.
+        if now == "classic" {
+            return rows;
+        }
+        rows.push(self.st_title("Windows icon", p).into_any_element());
+        let on = s.windows_icon;
+        rows.push(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(12.5)).child("Use this logo in Windows")).child(self.st_hint(
+                        "On the taskbar, beside the clock, and on mu's shortcuts. It changes when you apply the theme.",
+                        p,
+                    )),
+                )
+                .child(self.st_switch("windows-icon", "Use this logo in Windows", on, p).on_click(cx.listener(move |this, _, _, cx| this.studio(cx, |s| s.windows_icon = !on))))
+                .into_any_element(),
+        );
+        rows
+    }
+
+    fn choose_logo(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Choose a logo".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let done = cx.background_executor().spawn(async move { assets::add_small(&path, theme::logo::KEEP_SIDE) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.studio(cx, |s| match done {
+                    Ok(name) => {
+                        s.history.finish();
+                        s.change("logo picture", |d| {
+                            d.logo_picture = Some(name);
+                            d.tokens.insert(Token(Area::Logo, Role::Style), Value::Text("picture".into()));
+                        });
+                        s.history.finish();
+                        s.picker = None;
+                    }
+                    Err(e) => s.warn(e),
+                });
+            });
+        })
+        .detach();
+    }
+
     fn page_components(&self, s: &Studio, p: &OledPalette, cx: &Context<Self>) -> Rows {
         let a = s.part;
         let mut rows: Rows = vec![
@@ -1969,7 +2063,7 @@ impl MuApp {
                 .child(self.st_hint("Choose a part, or point at it in the window.", p).flex_1().min_w_0())
                 .child(self.st_button("point-at", "Point at it", false, p).on_click(cx.listener(|this, _, window, cx| this.toggle_inspecting(window, cx))))
                 .into_any_element(),
-            self.part_list("part", Area::ALL.iter().copied().filter(|a| *a != Area::App).collect(), a, s, p, cx, |s, a| s.choose_part(a)),
+            self.part_list("part", Area::ALL.iter().copied().filter(|a| !matches!(a, Area::App | Area::Logo)).collect(), a, s, p, cx, |s, a| s.choose_part(a)),
         ];
         let style = theme::style_now(a);
         rows.extend(tokens::specs(a).map(|t| self.st_row(s, &style, Token(a, t.role), p, cx)));
@@ -2145,6 +2239,6 @@ mod tests {
             assert!(t.0 != Area::App || matches!(t.1, Role::Font | Role::TextSize | Role::Density | Role::Radius | Role::Motion | Role::Speed | Role::Travel | Role::Easing) || t.kind() == Some(crate::ui::theme::tokens::Kind::Color), "{t}");
         }
         assert!(LAYOUT.iter().all(|&(a, r)| has(a, r)));
-        assert!(Area::ALL.iter().all(|a| *a == Area::App || PARTS.iter().flat_map(|(_, l)| *l).filter(|b| *b == a).count() == 1), "every part is listed once");
+        assert!(Area::ALL.iter().all(|a| matches!(a, Area::App | Area::Logo) || PARTS.iter().flat_map(|(_, l)| *l).filter(|b| *b == a).count() == 1), "every part is listed once");
     }
 }

@@ -46,6 +46,7 @@ names! {
         NewSession = "new_session", "New session";
         Scrollbars = "scrollbars", "Scrollbars";
         Notices = "notices", "Notices";
+        Logo = "logo", "Logo";
     }
 }
 
@@ -158,6 +159,10 @@ impl Token {
     pub fn parent(self) -> Option<Self> {
         // Code keeps a font of its own, whatever the text around it is set in.
         if matches!(self.0, Area::Code | Area::Terminal) && matches!(self.1, Role::Font | Role::Weight | Role::LineHeight) {
+            return None;
+        }
+        // The tile under the logo stands out from the page.
+        if self == Token(Area::Logo, Role::Background) {
             return None;
         }
         let mut area = self.0;
@@ -418,9 +423,18 @@ fn groups(area: Area) -> &'static [&'static [Spec]] {
         NewSession => &[SURFACE, WORDS],
         Scrollbars => &[SCROLLBARS],
         Notices => &[NOTICES, SURFACE, WORDS],
+        Logo => &[LOGO],
     }
 }
 
+const LOGO: &[Spec] = &[
+    s(Role::Style, Kind::Choice(&[("classic", "Original"), ("colors", "Colors"), ("picture", "Your picture")])),
+    s(Role::Text, COLOR),
+    s(Role::Accent, COLOR),
+    s(Role::Background, COLOR),
+    s(Role::Radius, num(0., 50., 1., "%")),
+    s(Role::Width, num(20., 160., 2., "px")),
+];
 const HEADINGS: &[Spec] = &[s(Role::Text, COLOR), s(Role::TextSize, num(70., 200., 5., "%"))];
 
 pub fn specs(area: Area) -> impl Iterator<Item = &'static Spec> {
@@ -432,7 +446,7 @@ pub fn all() -> impl Iterator<Item = (Token, Kind)> {
 }
 
 /// A color with its own transparency, written `#RRGGBB` or `#RRGGBBAA`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Color(pub u32);
 
 impl Color {

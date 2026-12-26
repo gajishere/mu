@@ -23,7 +23,7 @@ use gpui_kit::{
     WindowOptions, div, img, prelude::FluentBuilder as _, px, rgb, size, svg,
 };
 
-gpui_kit::actions!(mu_setup, [Primary, Dismiss]);
+gpui_kit::actions!(mu_setup, [Primary, Dismiss, Left, Right, Up, Down]);
 
 // mu's palette (AMOLED Pure Black, Cat-Eye Pink accent).
 const BG_1: u32 = 0x070709;
@@ -39,7 +39,21 @@ const SIGNAL: u32 = 0xf75275;
 const SIGNAL_FG: u32 = 0x1a0509;
 const WARN_FG: u32 = 0xfbbf24;
 
-const WINDOW: (f32, f32) = (600., 500.);
+/// The window until a theme is chosen.
+const SKIN: install::Colors = install::Colors {
+    base: 0x000000,
+    raised: BG_2,
+    hover: HOVER,
+    line: LINE_STRONG,
+    ink_1: INK_1,
+    ink_2: INK_2,
+    ink_3: INK_3,
+    accent: SIGNAL,
+    accent_fg: SIGNAL_FG,
+};
+
+const WINDOW: (f32, f32) = (640., 560.);
+const LOOKS_IN_A_ROW: usize = 4;
 const SIDE: f32 = 40.;
 const UNIT: f32 = 3.;
 const HOP_SQUARES: f32 = 8.;
@@ -52,6 +66,9 @@ impl AssetSource for Assets {
             "logo.png" => Some(Cow::Borrowed(&include_bytes!("../../assets/mu-logo.png")[..])),
             "close.svg" => Some(Cow::Borrowed(
                 br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M4.4 4.4L11.6 11.6M11.6 4.4L4.4 11.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"##,
+            )),
+            "check.svg" => Some(Cow::Borrowed(
+                br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5L6.5 11.5L12.5 4.8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
             )),
             _ => None,
         })
@@ -71,7 +88,21 @@ enum Mode {
 #[derive(Clone, PartialEq)]
 enum Screen {
     Welcome,
+    /// Programs this PC lacks. Only for a new install, and only when there are any.
+    Needs,
     Working,
+    /// The end of a new install: mu is there, and gets its theme.
+    Look,
+    Done,
+    Failed(String),
+}
+
+#[derive(Clone, PartialEq)]
+enum Get {
+    Wanted,
+    Unwanted,
+    Waiting,
+    Now,
     Done,
     Failed(String),
 }
@@ -82,6 +113,7 @@ struct Prog {
     label: String,
     blocked: bool,
     result: Option<Result<(), String>>,
+    looks: install::Looks,
 }
 
 struct Setup {
@@ -99,6 +131,16 @@ struct Setup {
     since: Instant,
     still: bool,
     focus: FocusHandle,
+    /// `None` until the PC was looked at.
+    needs: Option<Vec<(install::Need, Get)>>,
+    can_download: bool,
+    /// Install was pressed before that was done.
+    eager: bool,
+    looks: install::Looks,
+    chosen: Option<String>,
+    /// The theme is being saved, and the window closes after it.
+    leaving: bool,
+    skin: install::Colors,
 }
 
 impl Setup {
@@ -117,8 +159,29 @@ impl Setup {
             since: Instant::now(),
             still: reduced_motion(),
             focus: cx.focus_handle(),
+            needs: None,
+            can_download: false,
+            eager: false,
+            looks: Default::default(),
+            chosen: None,
+            leaving: false,
+            skin: SKIN,
         };
         this.recheck(cx);
+        if this.mode == Mode::Install {
+            cx.spawn(async move |weak, cx| {
+                let (missing, can) = cx.background_executor().spawn(async { (install::missing(), install::can_download()) }).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.can_download = can;
+                    this.needs = Some(missing.into_iter().map(|n| (n, Get::Wanted)).collect());
+                    if std::mem::take(&mut this.eager) {
+                        this.primary(cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         if !this.still {
             cx.spawn(async move |weak, cx| {
                 while let Ok(next) = weak.update(cx, |this: &mut Self, cx| {
@@ -172,6 +235,15 @@ impl Setup {
                 // Queue the folder's removal now: it runs once this process exits, however it exits.
                 install::schedule_cleanup(&dir);
                 r
+            } else if mode == Mode::Install {
+                let done = install::install(&dir, desktop, &|f, l| set(f * 0.95, l));
+                if done.is_ok() {
+                    set(0.96, "Preparing the themes");
+                    let looks = install::looks(&dir);
+                    prog.lock().unwrap().looks = looks;
+                    set(1.0, "Done");
+                }
+                done
             } else {
                 install::install(&dir, desktop, &set)
             };
@@ -216,7 +288,9 @@ impl Setup {
                 return false;
             }
             Some(Ok(())) if self.shown >= 0.999 => {
-                self.screen = Screen::Done;
+                self.looks = std::mem::take(&mut self.prog.lock().unwrap().looks);
+                self.screen = if self.looks.looks.is_empty() { Screen::Done } else { Screen::Look };
+                self.wear();
                 cx.notify();
                 return false;
             }
@@ -228,10 +302,24 @@ impl Setup {
 
     fn primary(&mut self, cx: &mut Context<Self>) {
         match self.screen.clone() {
-            Screen::Welcome if !self.running => self.start(false, cx),
+            Screen::Welcome if !self.running => match &self.needs {
+                None if self.mode == Mode::Install => {
+                    self.eager = true;
+                    cx.notify();
+                }
+                Some(n) if !n.is_empty() => {
+                    self.screen = Screen::Needs;
+                    cx.notify();
+                }
+                _ => self.start(false, cx),
+            },
+            Screen::Needs if self.is_getting() => {}
+            Screen::Needs if self.wants_some() => self.get_needs(cx),
+            Screen::Needs => self.start(false, cx),
+            Screen::Look => self.leave(Some(false), cx),
             Screen::Done => {
                 if self.mode != Mode::Uninstall {
-                    install::launch_mu(&self.dir);
+                    install::launch_mu(&self.dir, false);
                 }
                 self.quit(cx);
             }
@@ -241,12 +329,108 @@ impl Setup {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.screen != Screen::Working {
-            self.quit(cx);
+        match self.screen {
+            Screen::Working => {}
+            Screen::Look => self.leave(None, cx),
+            _ => self.quit(cx),
         }
     }
 
+    fn is_getting(&self) -> bool {
+        self.needs.iter().flatten().any(|(_, g)| matches!(g, Get::Waiting | Get::Now))
+    }
+
+    fn wants_some(&self) -> bool {
+        self.can_download && self.needs.iter().flatten().any(|(_, g)| *g == Get::Wanted)
+    }
+
+    /// Gets the wanted programs one after the other, then installs mu. mu goes in without them too.
+    fn get_needs(&mut self, cx: &mut Context<Self>) {
+        for (_, g) in self.needs.iter_mut().flatten().filter(|(_, g)| *g == Get::Wanted) {
+            *g = Get::Waiting;
+        }
+        cx.spawn(async move |weak, cx| {
+            loop {
+                let next = weak.update(cx, |this, cx| {
+                    let (need, g) = this.needs.iter_mut().flatten().find(|(_, g)| *g == Get::Waiting)?;
+                    *g = Get::Now;
+                    cx.notify();
+                    Some(need.clone())
+                });
+                let Ok(Some(need)) = next else { break };
+                let name = need.name;
+                let got = cx.background_executor().spawn(async move { install::get(&need) }).await;
+                let _ = weak.update(cx, |this, cx| {
+                    if let Some((_, g)) = this.needs.iter_mut().flatten().find(|(n, _)| n.name == name) {
+                        *g = got.map_or_else(Get::Failed, |_| Get::Done);
+                    }
+                    cx.notify();
+                });
+            }
+            let _ = weak.update(cx, |this, cx| {
+                let all_well = !this.needs.iter().flatten().any(|(_, g)| matches!(g, Get::Failed(_)));
+                if this.screen == Screen::Needs && all_well {
+                    this.start(false, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The window takes the colors of the theme that is chosen, or on already.
+    fn wear(&mut self) {
+        let id = self.chosen.as_ref().or(self.looks.current.as_ref());
+        self.skin = self.looks.looks.iter().find(|l| Some(&l.id) == id).map_or(SKIN, |l| l.colors);
+    }
+
+    fn choose(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.leaving {
+            self.chosen = Some(id);
+            self.wear();
+            cx.notify();
+        }
+    }
+
+    /// Arrow keys go through the themes.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.screen != Screen::Look {
+            return;
+        }
+        let id = self.chosen.as_ref().or(self.looks.current.as_ref());
+        let to = match self.looks.looks.iter().position(|l| Some(&l.id) == id) {
+            Some(at) => at.checked_add_signed(by),
+            None => Some(0),
+        };
+        if let Some(l) = to.and_then(|i| self.looks.looks.get(i)) {
+            self.choose(l.id.clone(), cx);
+        }
+    }
+
+    /// Saves the theme, if one was chosen, and closes. `open` says whether mu opens, and with its Theme Studio.
+    fn leave(&mut self, open: Option<bool>, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.leaving, true) {
+            return;
+        }
+        let (dir, chosen) = (self.dir.clone(), self.chosen.clone());
+        cx.spawn(async move |weak, cx| {
+            let work = async move {
+                if let Some(id) = chosen {
+                    install::use_look(&dir, &id);
+                }
+                if let Some(customize) = open {
+                    install::launch_mu(&dir, customize);
+                }
+            };
+            cx.background_executor().spawn(work).await;
+            let _ = weak.update(cx, |this, cx| this.quit(cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn quit(&self, cx: &mut Context<Self>) {
+        install::forget_looks();
         cx.quit();
     }
 
@@ -273,20 +457,21 @@ impl Setup {
 
 // ---- small view helpers ----
 
-fn button(id: &'static str, label: &str, primary: bool) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let (bg, hover, fg) = if primary { (INK_1, 0xDDDCD6, 0x161618) } else { (BG_2, HOVER, INK_1) };
+fn button(id: &'static str, label: &str, primary: bool, skin: &install::Colors) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let c = *skin;
     div()
         .id(id)
         .h(px(36.))
         .px(px(20.))
         .rounded(px(8.))
-        .bg(rgb(bg))
-        .hover(move |s| s.bg(rgb(hover)))
-        .when(!primary, |d| d.border_1().border_color(rgb(LINE_STRONG)))
+        .bg(rgb(if primary { c.ink_1 } else { c.raised }))
+        .hover(move |s| if primary { s.opacity(0.88) } else { s.bg(rgb(c.hover)) })
+        .when(!primary, |d| d.border_1().border_color(rgb(c.line)))
         .text_size(px(13.))
         .font_semibold()
-        .text_color(rgb(fg))
+        .text_color(rgb(if primary { c.base } else { c.ink_1 }))
         .flex()
+        .flex_shrink_0()
         .items_center()
         .justify_center()
         .cursor_pointer()
@@ -318,8 +503,9 @@ impl Setup {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(img("logo.png").size(px(16.)))
-                    .child(text(if self.mode == Mode::Uninstall { "Uninstall mu" } else { "mu setup" }, 12., INK_2)),
+                    // White, so it needs a dark ground on a light theme.
+                    .child(img("logo.png").size(px(16.)).rounded(px(3.)).when(self.skin.base & 0xFF00 > 0x8000, |d| d.bg(rgb(0x1C1C20))))
+                    .child(text(if self.mode == Mode::Uninstall { "Uninstall mu" } else { "mu setup" }, 12., self.skin.ink_2)),
             )
             .child(
                 div()
@@ -330,11 +516,12 @@ impl Setup {
                     .items_center()
                     .justify_center()
                     .when(closable, |d| {
+                        let hover = self.skin.hover;
                         d.cursor_pointer()
-                            .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(INK_1)))
+                            .hover(move |s| s.bg(rgb(hover)))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx)))
                     })
-                    .child(svg().path("close.svg").size(px(14.)).text_color(rgb(if closable { INK_2 } else { LINE_STRONG }))),
+                    .child(svg().path("close.svg").size(px(14.)).text_color(rgb(if closable { self.skin.ink_2 } else { self.skin.line }))),
             )
     }
 
@@ -343,9 +530,11 @@ impl Setup {
             (Screen::Welcome, Mode::Uninstall) => &["sad"],
             (Screen::Welcome, _) if self.running => &["ask"],
             (Screen::Welcome, _) => &["sleep"],
+            (Screen::Needs, _) if self.is_getting() => &["work"],
+            (Screen::Needs, _) => &["ask"],
             (Screen::Working, _) => &["work"],
             (Screen::Done, Mode::Uninstall) => &["sleep"],
-            (Screen::Done, _) => &["done", "idle"],
+            (Screen::Done | Screen::Look, _) => &["done", "idle"],
             (Screen::Failed(_), _) => &["sad"],
         }
     }
@@ -358,7 +547,7 @@ impl Setup {
         let (w, h) = (sprite::CAT.w, sprite::CAT.h);
         let (from, to) = (SIDE + 13. * unit, WINDOW.0 - SIDE - 19. * unit);
         let along = match self.screen {
-            Screen::Welcome => 0.,
+            Screen::Welcome | Screen::Needs => 0.,
             Screen::Done if self.mode != Mode::Uninstall => 1.,
             _ => self.shown.clamp(0., 1.),
         };
@@ -388,15 +577,15 @@ impl Setup {
     }
 
     /// Every screen: what is happening, one line about it, then its own part and the buttons.
-    fn page(&self, title: impl Into<SharedString>, sub: impl Into<SharedString>, middle: Option<AnyElement>, note: &'static str, buttons: Vec<AnyElement>) -> AnyElement {
+    fn page(&self, title: impl Into<SharedString>, sub: impl Into<SharedString>, middle: Option<AnyElement>, note: &str, buttons: Vec<AnyElement>) -> AnyElement {
         div()
             .size_full()
             .px(px(SIDE))
             .pt(px(26.))
             .flex()
             .flex_col()
-            .child(div().text_size(px(26.)).line_height(px(32.)).font_semibold().text_color(rgb(INK_1)).child(title.into()))
-            .child(div().mt(px(6.)).text_size(px(14.)).line_height(px(21.)).text_color(rgb(INK_2)).child(sub.into()))
+            .child(div().text_size(px(26.)).line_height(px(32.)).font_semibold().text_color(rgb(self.skin.ink_1)).child(title.into()))
+            .child(div().mt(px(6.)).text_size(px(14.)).line_height(px(21.)).text_color(rgb(self.skin.ink_2)).child(sub.into()))
             .children(middle.map(|m| div().mt(px(20.)).child(m)))
             .child(div().flex_1())
             .child(
@@ -406,7 +595,7 @@ impl Setup {
                     .flex()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().flex_1().child(text(note, 12., INK_3)))
+                    .child(div().flex_1().child(text(note.to_string(), 12., self.skin.ink_3)))
                     .children(buttons),
             )
             .into_any_element()
@@ -443,7 +632,7 @@ impl Setup {
             .into_any_element()
     }
 
-    fn toggle(&self, id: &'static str, on: bool, cx: &mut Context<Self>, flip: fn(&mut Setup)) -> impl IntoElement {
+    fn toggle(&self, id: &'static str, on: bool, cx: &mut Context<Self>, flip: impl Fn(&mut Setup) + 'static) -> impl IntoElement {
         div()
             .id(id)
             .w(px(34.))
@@ -541,16 +730,125 @@ impl Setup {
         let middle = div().flex().flex_col().gap(px(10.)).child(settings).when(self.running, |d| d.child(self.notice(cx)));
         let mut buttons = vec![];
         if uninstall {
-            buttons.push(button("cancel", "Cancel", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))).into_any_element());
+            buttons.push(button("cancel", "Cancel", false, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))).into_any_element());
         }
         buttons.push(
-            button("primary", label, true)
-                .when(!can_go, |d| d.opacity(0.4).cursor_default())
+            button("primary", if self.eager { "Checking…" } else { label }, true, &self.skin)
+                .when(!can_go || self.eager, |d| d.opacity(0.4).cursor_default())
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.primary(cx)))
                 .into_any_element(),
         );
         let note = if uninstall { "" } else { "Only for your account. No admin rights needed." };
         self.page(title, sub, Some(middle.into_any_element()), note, buttons)
+    }
+
+    fn needs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let needs = self.needs.as_deref().unwrap_or_default();
+        let getting = self.is_getting();
+        let rows = needs.iter().enumerate().map(|(i, (need, get))| {
+            let quiet = |t: &str, c: u32| text(t.to_string(), 12.5, c).into_any_element();
+            let page = need.page;
+            let by_hand = || {
+                button(need.name, "Open website", false, &self.skin).h(px(28.)).px(px(12.)).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| cx.open_url(page))).into_any_element()
+            };
+            let right = match get {
+                Get::Wanted | Get::Unwanted if self.can_download && !getting => self
+                    .toggle(["need-0", "need-1", "need-2"][i.min(2)], *get == Get::Wanted, cx, move |s| {
+                        if let Some((_, g)) = s.needs.as_mut().and_then(|n| n.get_mut(i)) {
+                            *g = if *g == Get::Wanted { Get::Unwanted } else { Get::Wanted };
+                        }
+                    })
+                    .into_any_element(),
+                Get::Wanted | Get::Failed(_) => by_hand(),
+                Get::Unwanted => quiet("", INK_3),
+                Get::Waiting => quiet("Waiting", INK_3),
+                Get::Now => quiet("Downloading and installing…", INK_1),
+                Get::Done => svg().path("check.svg").size(px(16.)).text_color(rgb(SIGNAL)).into_any_element(),
+            };
+            let (line, color) = match get {
+                Get::Failed(_) => ("It didn't install. You can get it from its website.".to_string(), WARN_FG),
+                _ => (need.why.to_string(), INK_3),
+            };
+            row_card()
+                .min_h(px(58.))
+                .when(i > 0, |d| d.border_t_1().border_color(rgb(LINE)))
+                .child(div().flex_1().min_w_0().child(text(need.name, 13.5, INK_1)).child(text(line, 12., color)))
+                .child(right)
+        });
+        let list = div().w_full().rounded(px(10.)).border_1().border_color(rgb(LINE)).bg(rgb(BG_1)).children(rows);
+        let failed: Vec<_> = needs.iter().filter(|(_, g)| matches!(g, Get::Failed(_))).collect();
+        let all = needs.iter().all(|(_, g)| *g == Get::Wanted);
+        let mut buttons = vec![];
+        if getting || self.wants_some() {
+            let label = if getting { "Skip the rest" } else { "Install mu only" };
+            buttons.push(button("skip-needs", label, false, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                for (_, g) in this.needs.iter_mut().flatten().filter(|(_, g)| *g == Get::Waiting) {
+                    *g = Get::Unwanted;
+                }
+                this.start(false, cx);
+            })).into_any_element());
+        }
+        if !getting {
+            let label = if !self.wants_some() { "Install mu" } else if all { "Install all" } else { "Install selected" };
+            buttons.push(button("get-needs", label, true, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.primary(cx))).into_any_element());
+        }
+        let (title, sub) = match failed.as_slice() {
+            _ if getting => ("Installing the free programs".to_string(), "This can take a few minutes. mu installs right after."),
+            [(one, _)] => (format!("{} didn't install", one.name), "You can still install mu now and add it later."),
+            [_, ..] => ("Some programs didn't install".into(), "You can still install mu now and add them later."),
+            [] if needs.len() == 1 => ("Add this free program?".into(), "mu works better with it. You can also add it later."),
+            [] => ("Add these free programs?".into(), "mu works better with them. You can also add them later."),
+        };
+        let note = if getting { "Windows may ask for permission." } else { "" };
+        self.page(title, sub, Some(list.into_any_element()), note, buttons)
+    }
+
+    fn look(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = self.skin;
+        let id = self.chosen.as_ref().or(self.looks.current.as_ref());
+        let gap = 10.;
+        let of = LOOKS_IN_A_ROW as f32;
+        let w = ((WINDOW.0 - 2. - 2. * SIDE - (of - 1.) * gap) / of).floor();
+        let cards = self.looks.looks.iter().map(|l| {
+            let on = Some(&l.id) == id;
+            let pick = l.id.clone();
+            div()
+                .id(SharedString::from(l.id.clone()))
+                .w(px(w))
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.choose(pick.clone(), cx)))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .h(px((w * 0.625).round()))
+                        .rounded(px(9.))
+                        .border_2()
+                        .border_color(rgb(if on { c.accent } else { c.line }))
+                        .child(img(l.picture.clone()).size_full().rounded(px(7.)))
+                        .when(on, |d| {
+                            d.child(
+                                div().absolute().top(px(5.)).right(px(5.)).size(px(18.)).rounded_full().bg(rgb(c.accent)).flex().items_center().justify_center().child(
+                                    svg().path("check.svg").size(px(12.)).text_color(rgb(c.accent_fg)),
+                                ),
+                            )
+                        }),
+                )
+                .child(text(l.name.clone(), 12., if on { c.ink_1 } else { c.ink_2 }).when(on, |d| d.font_medium()))
+        });
+        self.page(
+            "mu is ready. Make it yours",
+            "Pick a theme, or change every part of it in mu's Theme Studio.",
+            Some(div().flex().flex_wrap().gap_x(px(gap)).gap_y(px(8.)).children(cards).into_any_element()),
+            if self.leaving { "Opening mu…" } else { "You can change it any time." },
+            vec![
+                button("customize", "Customize everything", false, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.leave(Some(true), cx))).into_any_element(),
+                button("open-look", "Open mu", true, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.primary(cx))).into_any_element(),
+            ],
+        )
     }
 
     fn working(&self) -> AnyElement {
@@ -571,10 +869,15 @@ impl Setup {
             Mode::Update(_) => ("mu is up to date", "Your sessions and settings are where you left them."),
         };
         let mut buttons = vec![
-            button("close-done", "Close", uninstall).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))).into_any_element(),
+            button("close-done", "Close", uninstall, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))).into_any_element(),
         ];
         if !uninstall {
-            buttons.push(button("open", "Open mu", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.primary(cx))).into_any_element());
+            let customize = |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                install::launch_mu(&this.dir, true);
+                this.quit(cx);
+            };
+            buttons.push(button("customize-done", "Customize the look", false, &self.skin).on_click(cx.listener(customize)).into_any_element());
+            buttons.push(button("open", "Open mu", true, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.primary(cx))).into_any_element());
         }
         self.page(title, sub, None, "", buttons)
     }
@@ -587,8 +890,8 @@ impl Setup {
             None,
             "",
             vec![
-                button("close-err", "Close", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))).into_any_element(),
-                button("retry", "Try again", true).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.primary(cx))).into_any_element(),
+                button("close-err", "Close", false, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.dismiss(cx))).into_any_element(),
+                button("retry", "Try again", true, &self.skin).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.primary(cx))).into_any_element(),
             ],
         )
     }
@@ -601,27 +904,34 @@ impl Render for Setup {
         }
         let body = match self.screen.clone() {
             Screen::Welcome => self.welcome(cx),
+            Screen::Needs => self.needs(cx),
             Screen::Working => self.working(),
+            Screen::Look => self.look(cx),
             Screen::Done => self.done(cx),
             Screen::Failed(m) => self.failed(&m, cx),
         };
-        let line: Rgba = rgb(LINE_STRONG);
+        let line: Rgba = rgb(self.skin.line);
         div()
             .id("root")
             .track_focus(&self.focus)
             .key_context("MuSetup")
             .on_action(cx.listener(|this, _: &Primary, _, cx| this.primary(cx)))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .on_action(cx.listener(|this, _: &Left, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Right, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-(LOOKS_IN_A_ROW as isize), cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(LOOKS_IN_A_ROW as isize, cx)))
             .size_full()
             .font_family("Inter")
-            .bg(rgb(0x000000))
+            .bg(rgb(self.skin.base))
             .border_1()
             .border_color(line)
-            .text_color(rgb(INK_1))
+            .text_color(rgb(self.skin.ink_1))
             .flex()
             .flex_col()
             .child(self.title_bar(cx))
-            .child(self.stage(window))
+            // The themes need its room.
+            .when(self.screen != Screen::Look, |d| d.child(self.stage(window)))
             .child(div().flex_1().min_h_0().child(body))
     }
 }
@@ -701,7 +1011,7 @@ fn main() {
         gpui_kit::init(cx);
         // Without it the window falls back to the system font.
         let _ = cx.text_system().add_fonts(vec![Cow::Borrowed(&include_bytes!("../../assets/fonts/Inter.ttf")[..])]);
-        cx.bind_keys([KeyBinding::new("enter", Primary, None), KeyBinding::new("escape", Dismiss, None)]);
+        cx.bind_keys([KeyBinding::new("enter", Primary, None), KeyBinding::new("escape", Dismiss, None), KeyBinding::new("left", Left, None), KeyBinding::new("right", Right, None), KeyBinding::new("up", Up, None), KeyBinding::new("down", Down, None)]);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WINDOW.0), px(WINDOW.1)), cx))),
             titlebar: Some(TitlebarOptions {

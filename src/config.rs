@@ -866,14 +866,6 @@ pub struct MuConfig {
     pub orchestration: OrchestrationSettings,
     pub safety: SafetySettings,
     pub remote: RemoteSettings,
-    pub addons: AddonSettings,
-}
-
-/// Optional parts that ship with mu and are off until the user turns them on.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AddonSettings {
-    pub mu_design: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1024,7 +1016,6 @@ impl MuConfig {
             },
             remote: RemoteSettings::default(),
             desktop: DesktopSettings::default(),
-            addons: AddonSettings::default(),
         }
     }
 
