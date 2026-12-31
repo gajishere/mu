@@ -401,6 +401,7 @@ const SETTINGS_INDEX: &[SettingEntry] = &[
     se("set-pi-flags", SettingsTab::Providers, "Extra Pi CLI flags", "", "advanced arguments"),
     se("set-claude-flags", SettingsTab::Providers, "Extra Claude CLI flags", "", "advanced protocol arguments"),
     // Orchestration
+    se("set-habits", SettingsTab::Orchestration, "Your habits", "What you'd otherwise repeat in every session. The lead model gets it each time, whichever model it is. Short lines work best: when X, do Y.", "habits instructions always remember preferences custom rules phone"),
     se("set-def-model", SettingsTab::Orchestration, "Default model for new sessions", "Used whenever no default setup template is pinned (unsaved chains never leak across sessions)", "default model new session lead starting hierarchy"),
     se("set-def-tpl", SettingsTab::Orchestration, "Default model setup template", "Optionally pin a saved template so every new session starts with that multi-model chain", "default setup template hierarchy chain new session"),
     se("set-def-effort", SettingsTab::Orchestration, "Default model effort", "Starting effort level for newly added stages", "default effort level low med high xhigh max"),
@@ -818,6 +819,7 @@ pub struct MuApp {
     pi_flags_input: Entity<InputState>,
     claude_flags_input: Entity<InputState>,
     protected_globs_input: Entity<InputState>,
+    habits_input: Entity<TextareaState>,
     compact_instructions_input: Entity<InputState>,
     compact_threshold_input: Entity<InputState>,
     compact_max_tokens_input: Entity<InputState>,
@@ -1121,6 +1123,14 @@ impl MuApp {
         let protected_globs_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder(".env*, *.pem, .git/*");
             s.set_value(globs_val, window, cx);
+            s
+        });
+        let habits_val = crate::habits::load();
+        let habits_input = cx.new(|cx| {
+            let mut s = TextareaState::new(window, cx)
+                .placeholder(r#"e.g. "Send it to my phone" means: use …"#)
+                .auto_grow(4, 12);
+            s.set_value(habits_val, window, cx);
             s
         });
         let compact_instructions_input = cx.new(|cx| {
@@ -1496,6 +1506,20 @@ impl MuApp {
                 if matches!(event, InputEvent::Change) {
                     this.config.safety.protected_globs = state.read(cx).value().to_string();
                     this.save_config_debounced(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &habits_input,
+            |this, state, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = state.read(cx).value().to_string();
+                    if text != crate::habits::load() {
+                        if let Err(e) = crate::habits::save(&text) {
+                            this.status_notice = Some(format!("Couldn't save habits: {e}"));
+                            cx.notify();
+                        }
+                    }
                 }
             },
         ));
@@ -2286,6 +2310,7 @@ impl MuApp {
             pi_flags_input,
             claude_flags_input,
             protected_globs_input,
+            habits_input,
             compact_instructions_input,
             compact_threshold_input,
             compact_max_tokens_input,
@@ -7375,6 +7400,10 @@ impl MuApp {
         self.compact_max_tokens_input.update(cx, |s, cx| {
             s.set_value(limit.map(|n| n.to_string()).unwrap_or_default(), window, cx)
         });
+        let habits_disk = crate::habits::load();
+        if self.habits_input.read(cx).value().as_ref() != habits_disk.as_str() {
+            self.habits_input.update(cx, |s, cx| s.set_value(habits_disk, window, cx));
+        }
         self.settings_search_input.update(cx, |s, cx| {
             s.set_value("", window, cx);
             s.focus(window, cx);
@@ -18762,6 +18791,33 @@ impl MuApp {
             .into_any_element()
     }
 
+    fn render_dialog_textarea(
+        &self,
+        input: &Entity<TextareaState>,
+        interactive: bool,
+        p: &OledPalette,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if interactive {
+            return Textarea::new(input).into_any_element();
+        }
+        let val = input.read(cx).value().to_string();
+        div()
+            .w_full()
+            .min_h(px(88.))
+            .px_2p5()
+            .py_2()
+            .rounded(crate::ui::palette::corner(6.))
+            .bg(p.bg_0)
+            .border_1()
+            .border_color(p.line)
+            .text_size(crate::ui::theme::ts(12.))
+            .text_color(if val.is_empty() { p.ink_3 } else { p.ink_1 })
+            .overflow_hidden()
+            .child(val)
+            .into_any_element()
+    }
+
     fn render_settings_overlay(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let _area = crate::ui::theme::enter(crate::ui::theme::tokens::Area::Dialogs);
         let vis = self.settings_overlay.last_visuals();
@@ -20026,7 +20082,44 @@ impl MuApp {
                                             d.child(tab_heading(SettingsTab::Orchestration))
                                         })
                                         .when(show_tab(SettingsTab::Orchestration), |d| {
-                                            d.when_some(row("set-def-model"), |d, sr| {
+                                            d.when_some(row("set-habits"), |d, sr| {
+                                                d.child(
+                                                    div()
+                                                        .pb_3()
+                                                        .border_b_1()
+                                                        .border_color(p.line)
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_2()
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .gap_0p5()
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(crate::ui::theme::ts(13.))
+                                                                        .font_medium()
+                                                                        .text_color(p.ink_1)
+                                                                        .child(sr.title_el(&p)),
+                                                                )
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(crate::ui::theme::ts(12.))
+                                                                        .text_color(p.ink_3)
+                                                                        .child(sr.desc_el(&p)),
+                                                                )
+                                                                .children(sr.hint_el(&p)),
+                                                        )
+                                                        .child(self.render_dialog_textarea(
+                                                            &self.habits_input,
+                                                            vis.interactive,
+                                                            &p,
+                                                            cx,
+                                                        )),
+                                                )
+                                            })
+                                            .when_some(row("set-def-model"), |d, sr| {
                                                 let cur_model_id = self.config.orchestration.default_lead_model_id.clone();
                                                 let all_models = self.provider_catalog.models.clone();
                                                 let expanded = self.show_older_models_settings;
@@ -24984,8 +25077,8 @@ impl MuApp {
                     .flex_col()
                     .gap_2p5()
                     .when(!alerts.is_empty(), |d| d.child(self.render_pace_alert(&p, &alerts, cx)))
-                    // Grok only shows once an account is connected.
-                    .children(rows.into_iter().filter(|r| r.0 != Provider::XAi || r.2.is_some()).map(|(prov, name, q)| {
+                    // Grok only shows when its plan has a meter; the free plan has none.
+                    .children(rows.into_iter().filter(|r| r.0 != Provider::XAi || r.2.is_some_and(|q| q.weekly.is_some() || q.monthly.is_some())).map(|(prov, name, q)| {
                         let plan = q.and_then(|x| x.plan_label.as_deref());
                         div()
                             .flex()
@@ -25039,11 +25132,6 @@ impl MuApp {
                                 // Grok has a single window.
                                 match q.map(|x| (x.weekly.as_ref(), x.monthly.as_ref())) {
                                     Some((None, Some(month))) => render_meter("30d", Some(month)),
-                                    Some((None, None)) if plan == Some("Free") => div()
-                                        .text_size(crate::ui::theme::ts(9.5))
-                                        .text_color(p.ink_3)
-                                        .child("Small allowance per model over 24 hours (no meter)")
-                                        .into_any_element(),
                                     weekly => render_meter("7d", weekly.and_then(|w| w.0)),
                                 }
                             } else {

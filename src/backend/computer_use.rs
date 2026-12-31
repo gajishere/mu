@@ -304,7 +304,7 @@ pub fn for_stage(
 }
 
 /// Added to an agent's instructions when it has computer use.
-pub const AGENT_NOTE: &str = "You can see and control Windows apps through the `computer` tools (Cua Driver). They work in the background: the user's own mouse and keyboard are never used. Read a window with get_window_state before acting on it, and prefer element_token actions over x/y pixels. The first time you touch an app, Mu asks the user to approve it. To check an animation, keep the window un-minimized and use record_window, which returns a strip of frames and how evenly they arrived.";
+pub const AGENT_NOTE: &str = "You can see and control Windows apps through the `computer` tools (Cua Driver). Use them on your own initiative, without waiting to be told, whenever a task needs something done or checked in a Windows app, or in the user's own signed-in browser. Don't ask the user to do it, and don't write a Playwright, Selenium or PowerShell UI script for it. For ordinary web pages use Mu's built-in browser if you have it. Playwright is right only when the project's own tests or scripts already use it, or the user asks for it. They work in the background: the user's own mouse and keyboard are never used. Read a window with get_window_state before acting on it, and prefer element_token actions over x/y pixels. The first time you touch an app, Mu asks the user to approve it. To check an animation, keep the window un-minimized and use record_window, which returns a strip of frames and how evenly they arrived.";
 
 #[cfg(test)]
 mod tests {
@@ -312,6 +312,13 @@ mod tests {
     use crate::model::SandboxMode;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::{mpsc, watch};
+
+    #[test]
+    fn agent_note_guides_own_initiative_and_keeps_approval() {
+        assert!(AGENT_NOTE.contains("on your own initiative"));
+        assert!(AGENT_NOTE.contains("Playwright"));
+        assert!(AGENT_NOTE.contains("asks the user to approve"));
+    }
 
     #[test]
     fn certutil_output_parses() {

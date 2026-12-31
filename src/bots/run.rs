@@ -27,6 +27,8 @@ pub struct Mu {
     pub exe: String,
     pub light: bool,
     pub accent: u32,
+    pub viewing: String,
+    pub phone: String,
     pub sessions: Vec<MuSession>,
 }
 
@@ -46,7 +48,7 @@ pub struct World {
     pub mu: Mu,
     /// Bots waiting for Claude's answer.
     pub thinking: HashSet<String>,
-    /// The newest thing worth telling, until the user clicks it away.
+    /// The newest thing worth telling, until the user clicks it away or opens the session.
     pub news: Option<News>,
     replies: HashMap<u64, Value>,
     last_request: u64,
@@ -92,6 +94,27 @@ impl World {
     fn mu_working(&self) -> Vec<String> {
         self.mu.sessions.iter().filter(|s| s.state == "working").map(|s| s.title.clone()).collect()
     }
+    fn hear_status(&mut self, new: Mu) {
+        let done = new.sessions.iter().find(|s| {
+            s.state == "idle"
+                && s.id != new.viewing
+                && self.mu.sessions.iter().any(|o| o.id == s.id && o.state == "working")
+        });
+        if let Some(s) = done {
+            self.news = Some(News { bot: String::new(), text: format!("“{}” is finished", s.title), good: true, session: s.id.clone() });
+        }
+        if let Some(n) = &self.news {
+            let seen = n.good
+                && !n.session.is_empty()
+                && (n.session == new.viewing || (n.session == new.phone && new.phone != self.mu.phone));
+            let stale = n.bot.is_empty()
+                && !new.sessions.iter().any(|s| s.id == n.session && s.state == "idle");
+            if seen || stale {
+                self.news = None;
+            }
+        }
+        self.mu = new;
+    }
 }
 
 // ---------------------------------------------------------------- talking with mu
@@ -101,14 +124,7 @@ pub fn hear_mu(msg: &Value) {
     match msg["op"].as_str() {
         Some("status") => {
             let Ok(new) = serde_json::from_value::<Mu>(msg["mu"].clone()) else { return };
-            let mut w = world();
-            let done = new.sessions.iter().find(|s| {
-                s.state == "idle" && w.mu.sessions.iter().any(|o| o.id == s.id && o.state == "working")
-            });
-            if let Some(s) = done {
-                w.news = Some(News { bot: String::new(), text: format!("“{}” is finished", s.title), good: true, session: s.id.clone() });
-            }
-            w.mu = new;
+            world().hear_status(new);
         }
         Some("reply") => {
             if let Some(id) = msg["id"].as_u64() {
@@ -802,4 +818,109 @@ pub fn hear_user(bot: &str, text: &str) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, title: &str, state: &str) -> MuSession {
+        MuSession { id: id.into(), title: title.into(), folder: String::new(), state: state.into() }
+    }
+
+    fn status(viewing: &str, phone: &str, sessions: Vec<MuSession>) -> Mu {
+        Mu { viewing: viewing.into(), phone: phone.into(), sessions, ..Default::default() }
+    }
+
+    #[test]
+    fn finished_while_not_viewing_gives_news_and_viewing_clears() {
+        let mut w = World::default();
+        w.hear_status(status("", "", vec![session("a", "Alpha", "working")]));
+        assert!(w.news.is_none());
+
+        w.hear_status(status("", "", vec![session("a", "Alpha", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("a"));
+
+        w.hear_status(status("a", "", vec![session("a", "Alpha", "idle")]));
+        assert!(w.news.is_none());
+    }
+
+    #[test]
+    fn viewing_different_session_keeps_news() {
+        let mut w = World::default();
+        w.hear_status(status("b", "", vec![session("a", "Alpha", "working"), session("b", "Beta", "idle")]));
+        w.hear_status(status("b", "", vec![session("a", "Alpha", "idle"), session("b", "Beta", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("a"));
+
+        w.hear_status(status("b", "", vec![session("a", "Alpha", "idle"), session("b", "Beta", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn finishing_while_viewed_gives_no_news() {
+        let mut w = World::default();
+        w.hear_status(status("a", "", vec![session("a", "Alpha", "working")]));
+        w.hear_status(status("a", "", vec![session("a", "Alpha", "idle")]));
+        assert!(w.news.is_none());
+    }
+
+    #[test]
+    fn two_finish_one_viewed_other_is_told() {
+        let mut w = World::default();
+        w.hear_status(status("a", "", vec![session("a", "Alpha", "working"), session("b", "Beta", "working")]));
+        w.hear_status(status("a", "", vec![session("a", "Alpha", "idle"), session("b", "Beta", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("b"));
+    }
+
+    #[test]
+    fn phone_newly_opening_clears_news() {
+        let mut w = World::default();
+        w.hear_status(status("", "", vec![session("a", "Alpha", "working")]));
+        w.hear_status(status("", "", vec![session("a", "Alpha", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("a"));
+
+        w.hear_status(status("", "a", vec![session("a", "Alpha", "idle")]));
+        assert!(w.news.is_none());
+    }
+
+    #[test]
+    fn phone_already_on_session_keeps_news() {
+        let mut w = World::default();
+        w.hear_status(status("", "a", vec![session("a", "Alpha", "working")]));
+        w.hear_status(status("", "a", vec![session("a", "Alpha", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("a"));
+
+        w.hear_status(status("", "a", vec![session("a", "Alpha", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("a"));
+    }
+
+    #[test]
+    fn working_again_clears_news() {
+        let mut w = World::default();
+        w.hear_status(status("", "", vec![session("a", "Alpha", "working")]));
+        w.hear_status(status("", "", vec![session("a", "Alpha", "idle")]));
+        assert!(w.news.is_some());
+
+        w.hear_status(status("", "", vec![session("a", "Alpha", "working")]));
+        assert!(w.news.is_none());
+    }
+
+    #[test]
+    fn removed_session_clears_news() {
+        let mut w = World::default();
+        w.hear_status(status("", "", vec![session("a", "Alpha", "working")]));
+        w.hear_status(status("", "", vec![session("a", "Alpha", "idle")]));
+        assert!(w.news.is_some());
+
+        w.hear_status(status("", "", vec![]));
+        assert!(w.news.is_none());
+    }
+
+    #[test]
+    fn failed_job_news_stays_when_session_viewed() {
+        let mut w = World::default();
+        w.news = Some(News { bot: "neko".into(), text: "Job didn't work out".into(), good: false, session: "a".into() });
+        w.hear_status(status("a", "", vec![session("a", "Alpha", "idle")]));
+        assert_eq!(w.news.as_ref().map(|n| n.session.as_str()), Some("a"));
+    }
 }

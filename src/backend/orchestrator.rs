@@ -1307,7 +1307,7 @@ pub async fn run_chain(
             };
             format!(
                 "[MU BUILT-IN BROWSER ENABLED — LIVE VIEW CONNECTED]\n\
-                You control Mu's own Chromium, which runs hidden and streams into Mu's Live View. Use it instead of `/browser`, port 9222 or a separate Chrome/Playwright window:\n\
+                You control Mu's own Chromium, which runs hidden and streams into Mu's Live View. Use it on your own initiative to open, test or screenshot web pages, instead of `/browser`, port 9222, or installing or scripting Playwright or a separate Chrome (use Playwright only when the project's own tests or scripts already use it, or the user asks):\n\
                   node \"{}\" --session {}{} <action> [args...] # allow-shell\n\
                 Actions: `open <url>`, `snapshot [--full]`, `click <css-selector-or-button-text>`, `click <x> <y>`, `type <selector> <text> [--submit]`, `scroll <deltaY>`, `eval \"<js>\"`, `viewport <w> <h>`, `back`, `reload`, `close`. Each returns JSON: `url`, `title`, `framePath` (a PNG screenshot), `text`, `interactive`, `consoleErrors`.\n\n",
                 cli_path.display(),
@@ -1355,6 +1355,7 @@ pub async fn run_chain(
     };
     crate::secrets::bind(&session_id, if has_folder { &working_dir } else { std::path::Path::new("") });
     let mu_ctl_note = if chat { mu_ctl_note } else { mu_ctl_note + &crate::secrets::note(&session_id) };
+    let mu_ctl_note = if chat { mu_ctl_note } else { mu_ctl_note + &crate::habits::note() };
     let mu_ctl_note = if chat || research { mu_ctl_note } else { mu_ctl_note + crate::code_map::MAP_RULE };
     let has_workers = nodes.iter().skip(1).any(|n| n.is_delegatable());
     let mu_ctl_note = if chat || research || has_workers { mu_ctl_note } else { mu_ctl_note + NO_WORKERS_NOTE };

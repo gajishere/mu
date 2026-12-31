@@ -50,6 +50,10 @@ This is what happens in a build session with **Bypass** off and the default sett
 
 ## Features
 
+### Your Habits
+
+**Settings -> Orchestration -> Your habits** holds what you'd otherwise repeat in every session, for example how to send files to your phone. The lead model gets it in every project session, whichever model it is; chats, workers and reviewers don't. Short lines like "when X, do Y" work best, and only the first 4,000 characters are used. Your current message and the project's own rules win where they differ, and approvals still apply. The text is saved as `habits.md` in mu's config folder.
+
 ### Multi-Stage Model Chain & Orchestration
 - **Inline Model Chain:** Docked directly in the composer. Click any stage pill to configure:
   - **Role Name & Kind:** `Lead`, `Worker`, or `Reviewer`

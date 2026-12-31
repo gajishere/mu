@@ -15,6 +15,7 @@ mod code_map;
 mod config;
 mod git;
 mod guard;
+mod habits;
 mod media;
 mod model;
 mod mu_design;

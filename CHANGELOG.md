@@ -2,6 +2,16 @@
 
 All notable changes to mu are listed here. Versions follow [semantic versioning](https://semver.org).
 
+## 0.6.2 (2026-12-31)
+
+### New
+- **Your habits.** Write down once what you'd otherwise repeat in every session, like how you want files sent to your phone. Every lead model gets it in your project sessions, whichever model it is. You find the box in Settings → Orchestration.
+
+### Better
+- **Agents use mu's own tools by themselves.** They are told to reach for computer use and the built-in browser without waiting for you to suggest it, and to write Playwright scripts only when your project already uses them or you ask.
+- **Neko keeps up with you.** "… is finished" goes away once you have opened that session, in mu or on your phone, and doesn't appear for a session you are looking at.
+- **Grok shows in the usage limits only when its plan has a meter.** The free plan has none.
+
 ## 0.6.1 (2026-12-26)
 
 ### New

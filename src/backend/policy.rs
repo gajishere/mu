@@ -4444,6 +4444,7 @@ mod tests {
         let write = |p: &str| hit(ToolRequest::FileWrite { path: &at(p) });
         assert!(!read(r"mu-design\SKILL.md") && !read(r"mu-design\scripts\shots.mjs") && !read("mu-design-taste.md"));
         assert!(!write("mu-design-taste.md"));
+        assert!(write("habits.md"), "habits stay in the protected config folder");
         assert!(write(r"mu-design\SKILL.md") && write(r"mu-design\scripts\shots.mjs"), "agents run these later");
         assert!(read("config.toml") && read(r"mu-design\..\config.toml") && read(r"mu-design\other.txt") && write(r"mu-design\other.txt"));
         let shell = |c: String| hit(ToolRequest::Shell { command: &c });

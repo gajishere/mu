@@ -768,7 +768,7 @@ export default function (pi: ExtensionAPI) {
 
 	if (cfg.browserEnabled !== false && cfg.browserWorkerScript) {
 		pi.on("before_agent_start", async (event) => ({
-			systemPrompt: `${event.systemPrompt}\n\n<mu_live_tools>\nBuilt-in Browser tools (Playwright/CDP) are available: browser_open, browser_snapshot, browser_screenshot, browser_set_viewport, browser_set_offline, browser_clear_errors, browser_click, browser_type, browser_scroll, browser_eval, browser_close. Every action reports viewport, horizontal overflow check, and console/HTTP 4xx-5xx errors, and streams live into Mu's Live View panel. Pass include_image=false on routine click/type/eval calls during long QA runs to keep context lean.\nYou can also call switch_workspace(path) whenever you need to switch to a different project folder.\n</mu_live_tools>`,
+			systemPrompt: `${event.systemPrompt}\n\n<mu_live_tools>\nMu's built-in browser tools are available: browser_open, browser_snapshot, browser_screenshot, browser_set_viewport, browser_set_offline, browser_clear_errors, browser_click, browser_type, browser_scroll, browser_eval, browser_close. Use them on your own initiative to open, test or screenshot web pages instead of writing Playwright scripts (use Playwright only when the project's own tests or scripts already use it, or the user asks). Every action reports viewport, horizontal overflow check, and console/HTTP 4xx-5xx errors, and streams live into Mu's Live View panel. Pass include_image=false on routine click/type/eval calls during long QA runs to keep context lean.\nYou can also call switch_workspace(path) whenever you need to switch to a different project folder.\n</mu_live_tools>`,
 		}));
 
 		pi.registerTool({
@@ -1038,7 +1038,7 @@ export default function (pi: ExtensionAPI) {
 
 	if (cuaTools.length > 0) {
 		pi.on("before_agent_start", async (event) => ({
-			systemPrompt: `${event.systemPrompt}\n\n<mu_computer_use>\nYou can see and control Windows apps with the computer_* tools (Cua Driver). They work in the background: the user's own mouse and keyboard are never used. Read a window with computer_get_window_state before acting on it, and prefer element_token actions over x/y pixels. The first time you touch an app, Mu asks the user to approve it. To check an animation, keep the window un-minimized and use computer_record_window, which returns a strip of frames and how evenly they arrived.\n</mu_computer_use>`,
+			systemPrompt: `${event.systemPrompt}\n\n<mu_computer_use>\nYou can see and control Windows apps with the computer_* tools (Cua Driver). Use them on your own initiative, without waiting to be told, whenever a task needs something done or checked in a Windows app, or in the user's own signed-in browser. Don't ask the user to do it, and don't write a Playwright, Selenium or PowerShell UI script for it. For ordinary web pages use Mu's built-in browser if you have it. Playwright is right only when the project's own tests or scripts already use it, or the user asks for it. They work in the background: the user's own mouse and keyboard are never used. Read a window with computer_get_window_state before acting on it, and prefer element_token actions over x/y pixels. The first time you touch an app, Mu asks the user to approve it. To check an animation, keep the window un-minimized and use computer_record_window, which returns a strip of frames and how evenly they arrived.\n</mu_computer_use>`,
 		}));
 		for (const tool of cuaTools) {
 			pi.registerTool({

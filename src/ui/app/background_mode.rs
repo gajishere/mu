@@ -171,10 +171,14 @@ impl MuApp {
                 json!({"id": s.id, "title": s.title, "folder": s.working_dir, "state": state})
             })
             .collect();
+        let viewing = if self.window_active { self.active_session().id.as_str() } else { "" };
+        let phone = self.remote_view.as_deref().unwrap_or("");
         json!({"op": "status", "mu": {
             "exe": std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(),
             "light": crate::ui::theme::palette().is_light,
             "accent": u32::from(self.palette().signal) >> 8,
+            "viewing": viewing,
+            "phone": phone,
             "sessions": sessions,
         }})
     }
