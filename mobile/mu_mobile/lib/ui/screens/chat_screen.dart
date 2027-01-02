@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import '../../protocol/protocol.dart';
+import '../../state/session_store.dart';
 import '../core_scope.dart';
 import '../errors.dart';
 import '../material.dart';
@@ -52,9 +55,117 @@ class ChatScreen extends StatefulWidget {
 }
 
 class _ChatScreenState extends State<ChatScreen> {
+  static const Duration _optimisticFallback = Duration(seconds: 10);
+
   final GlobalKey<TranscriptState> _transcript = GlobalKey<TranscriptState>();
   final GlobalKey _group = GlobalKey();
   final GlobalKey _composer = GlobalKey();
+  final ValueNotifier<List<OptimisticPrompt>> _optimistic = ValueNotifier(const []);
+  final Map<Object, Timer> _fallbackTimers = {};
+  final Set<String> _claimedPromptIds = {};
+  String _lastActiveId = '';
+  SessionStore? _store;
+  int _nextOptId = 1;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_store != null) return;
+    final store = _store = CoreScope.of(context).store;
+    _lastActiveId = store.activeId.value;
+    store.entries.addListener(_reconcileOptimistic);
+    store.activeId.addListener(_reconcileOptimistic);
+  }
+
+  Object _startOptimistic(String sessionId, String text, int attachmentCount) {
+    final store = _store;
+    final sameSession = store != null && store.activeId.value == sessionId;
+    final knownIds = <String>{
+      if (sameSession)
+        for (final e in store.entries.value)
+          if (e is PromptEntry && e.id.isNotEmpty) e.id,
+    };
+    final existingEmpty = sameSession
+        ? store.entries.value.where((e) => e is PromptEntry && e.id.isEmpty && e.text.trim() == text).length
+        : 0;
+    final pending = _optimistic.value.where((p) => p.sessionId == sessionId && p.text == text).length;
+    final opt = OptimisticPrompt(
+      id: _nextOptId++,
+      sessionId: sessionId,
+      text: text,
+      knownPromptIds: knownIds,
+      expectedEmptyIdCount: existingEmpty + pending + 1,
+    );
+    _optimistic.value = [..._optimistic.value, opt];
+    return opt;
+  }
+
+  void _cancelFallback(Object token) {
+    _fallbackTimers.remove(token)?.cancel();
+  }
+
+  void _removeOptimistic(Object token) {
+    _cancelFallback(token);
+    if (!mounted) return;
+    final cur = _optimistic.value;
+    if (!cur.contains(token)) return;
+    _optimistic.value = [for (final p in cur) if (!identical(p, token)) p];
+  }
+
+  void _ackOptimistic(Object token, {bool queued = false}) {
+    if (!mounted) return;
+    if (!_optimistic.value.contains(token)) return;
+    if (queued) {
+      _removeOptimistic(token);
+      return;
+    }
+    _cancelFallback(token);
+    _fallbackTimers[token] = Timer(_optimisticFallback, () => _removeOptimistic(token));
+  }
+
+  void _failOptimistic(Object token) => _removeOptimistic(token);
+
+  void _reconcileOptimistic() {
+    final store = _store;
+    if (store == null) return;
+    final active = store.activeId.value;
+    if (active != _lastActiveId) {
+      _lastActiveId = active;
+      _claimedPromptIds.clear();
+    }
+    final cur = _optimistic.value;
+    if (cur.isEmpty) return;
+    final entries = store.entries.value;
+    final promptIds = [for (final e in entries) if (e is PromptEntry && e.id.isNotEmpty) e.id];
+    final kept = <OptimisticPrompt>[];
+    for (final p in cur) {
+      if (p.sessionId != active) {
+        _cancelFallback(p);
+        continue;
+      }
+      String? matchedId;
+      for (final id in promptIds) {
+        if (!p.knownPromptIds.contains(id) && !_claimedPromptIds.contains(id)) {
+          matchedId = id;
+          break;
+        }
+      }
+      if (matchedId != null) {
+        _claimedPromptIds.add(matchedId);
+        _cancelFallback(p);
+        _transcript.currentState?.skipPromptEnter(id: matchedId);
+        continue;
+      }
+      final emptyCount = entries.where((e) => e is PromptEntry && e.id.isEmpty && e.text.trim() == p.text).length;
+      if (emptyCount >= p.expectedEmptyIdCount) {
+        _cancelFallback(p);
+        _transcript.currentState?.skipPromptEnter(text: p.text);
+        continue;
+      }
+      kept.add(p);
+    }
+    if (kept.length != cur.length) _optimistic.value = kept;
+  }
 
   double _heightOf(GlobalKey k) {
     final box = k.currentContext?.findRenderObject();
@@ -69,6 +180,13 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    for (final t in _fallbackTimers.values) {
+      t.cancel();
+    }
+    _fallbackTimers.clear();
+    _store?.entries.removeListener(_reconcileOptimistic);
+    _store?.activeId.removeListener(_reconcileOptimistic);
+    _optimistic.dispose();
     if (identical(MuSnackAnchor.owner, this)) MuSnackAnchor.bottomGroupHeight = 0;
     super.dispose();
   }
@@ -87,7 +205,7 @@ class _ChatScreenState extends State<ChatScreen> {
         return CustomMultiChildLayout(
           delegate: _ChatLayout(waiting ? 1 : (keyboard ? 0.3 : 0.4)),
           children: [
-            LayoutId(id: _Slot.transcript, child: Transcript(key: _transcript)),
+            LayoutId(id: _Slot.transcript, child: Transcript(key: _transcript, optimistic: _optimistic)),
             LayoutId(
               id: _Slot.group,
               // When a card does not fit it starts at its top, and every new request starts there again: the
@@ -114,7 +232,13 @@ class _ChatScreenState extends State<ChatScreen> {
             ),
             LayoutId(
               id: _Slot.composer,
-              child: Composer(key: _composer, onSent: () => _transcript.currentState?.followLatest()),
+              child: Composer(
+                key: _composer,
+                onSent: () => _transcript.currentState?.followLatest(),
+                onOptimisticStart: _startOptimistic,
+                onOptimisticAck: _ackOptimistic,
+                onOptimisticFail: _failOptimistic,
+              ),
             ),
           ],
         );

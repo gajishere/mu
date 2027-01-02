@@ -1,5 +1,8 @@
-import 'package:flutter/foundation.dart' show listEquals;
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
 import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/scheduler.dart';
 
 import '../../protocol/protocol.dart';
 import '../../state/session_store.dart';
@@ -13,14 +16,43 @@ import 'entry_rows.dart';
 import 'pressable.dart';
 import 'workers_strip.dart';
 
-/// One item of the flattened transcript: an entry, or the workers strip that follows a lead turn.
+/// An outgoing user prompt shown immediately on Send before the desktop confirms it in `store.entries`.
+class OptimisticPrompt {
+  const OptimisticPrompt({
+    required this.id,
+    required this.sessionId,
+    required this.text,
+    required this.knownPromptIds,
+    required this.expectedEmptyIdCount,
+  });
+
+  final int id;
+  final String sessionId;
+  final String text;
+
+  /// Non-empty `PromptEntry` ids already in `store.entries` when this prompt was sent.
+  final Set<String> knownPromptIds;
+
+  /// Fallback for old desktops whose `PromptEntry.id` is empty: count of empty-id matching prompts needed to settle.
+  final int expectedEmptyIdCount;
+}
+
+/// One item of the flattened transcript: an entry, an optimistic prompt, or the workers strip that follows a lead turn.
 class TranscriptItem {
   const TranscriptItem.entry(this.entry, this.key)
       : workers = null,
+        optimistic = null,
         parentId = '';
-  const TranscriptItem.workers(this.workers, this.parentId, this.key) : entry = null;
+  const TranscriptItem.optimistic(this.optimistic, this.key)
+      : entry = null,
+        workers = null,
+        parentId = '';
+  const TranscriptItem.workers(this.workers, this.parentId, this.key)
+      : entry = null,
+        optimistic = null;
 
   final MuEntry? entry;
+  final OptimisticPrompt? optimistic;
   final List<DelegatedTurn>? workers;
   final String parentId;
   final String key;
@@ -93,16 +125,19 @@ int openingRow(List<TranscriptItem> items, double side) {
   return 0;
 }
 
-/// The transcript list with follow-the-stream scrolling: it sticks to the newest content until the user
+/// The transcript list with follow-the-stream scrolling: it glides with growing content until the user
 /// scrolls up, then shows a "Latest" pill. Rows have stable keys and skip rebuilds when unchanged.
 class Transcript extends StatefulWidget {
-  const Transcript({super.key});
+  const Transcript({super.key, this.optimistic});
+
+  /// Outgoing prompts shown immediately on Send until the desktop echoes them in `store.entries`.
+  final ValueListenable<List<OptimisticPrompt>>? optimistic;
 
   @override
   State<Transcript> createState() => TranscriptState();
 }
 
-class TranscriptState extends State<Transcript> {
+class TranscriptState extends State<Transcript> with SingleTickerProviderStateMixin {
   final ScrollController _sc = ScrollController();
   final ValueNotifier<bool> _showLatest = ValueNotifier(false);
 
@@ -112,6 +147,23 @@ class TranscriptState extends State<Transcript> {
   bool _init = false;
   bool _follow = true;
   bool _stickQueued = false;
+  Ticker? _glideTicker;
+  Duration? _lastGlide;
+
+  /// Real prompt item keys (`e:<id>`) that replaced an optimistic bubble and must skip their entrance animation.
+  final Set<String> _skipEnterKeys = {};
+
+  /// Fallback for old desktops whose `PromptEntry.id` is empty: prompt texts that replaced an optimistic bubble.
+  final List<String> _skipEnterTexts = [];
+
+  /// Marks a real prompt as having settled an optimistic bubble so it skips its entrance animation.
+  void skipPromptEnter({String id = '', String text = ''}) {
+    if (id.isNotEmpty) {
+      _skipEnterKeys.add('e:$id');
+    } else if (text.isNotEmpty) {
+      _skipEnterTexts.add(text);
+    }
+  }
 
   /// Test hook.
   bool get following => _follow;
@@ -125,7 +177,17 @@ class TranscriptState extends State<Transcript> {
     _store.entries.addListener(_contentChanged);
     _store.delegated.addListener(_contentChanged);
     _store.activeId.addListener(_sessionChanged);
+    widget.optimistic?.addListener(_contentChanged);
     stick();
+  }
+
+  @override
+  void didUpdateWidget(Transcript oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.optimistic != widget.optimistic) {
+      oldWidget.optimistic?.removeListener(_contentChanged);
+      widget.optimistic?.addListener(_contentChanged);
+    }
   }
 
   @override
@@ -134,20 +196,80 @@ class TranscriptState extends State<Transcript> {
       _store.entries.removeListener(_contentChanged);
       _store.delegated.removeListener(_contentChanged);
       _store.activeId.removeListener(_sessionChanged);
+      widget.optimistic?.removeListener(_contentChanged);
     }
+    _glideTicker?.dispose();
     _sc.dispose();
     _showLatest.dispose();
     _showPrevious.dispose();
     super.dispose();
   }
 
+  void _stopGlide() {
+    if (_glideTicker != null && _glideTicker!.isActive) _glideTicker!.stop();
+    _lastGlide = null;
+  }
+
+  void _startGlide() {
+    if (!_follow || !mounted || !_sc.hasClients) return;
+    if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+      stick();
+      return;
+    }
+    final p = _sc.position;
+    final diff = p.maxScrollExtent - p.pixels;
+    if (diff.abs() <= 0.5) return;
+    if (diff.abs() > p.viewportDimension * 1.5) {
+      _sc.jumpTo(p.maxScrollExtent);
+      return;
+    }
+    _glideTicker ??= createTicker(_onGlide);
+    if (!_glideTicker!.isActive) {
+      _lastGlide = null;
+      _glideTicker!.start();
+    }
+  }
+
+  void _onGlide(Duration elapsed) {
+    if (!mounted || !_follow || !_sc.hasClients) {
+      _stopGlide();
+      return;
+    }
+    final p = _sc.position;
+    final diff = p.maxScrollExtent - p.pixels;
+    if (diff.abs() <= 0.5) {
+      if (diff != 0) _sc.jumpTo(p.maxScrollExtent);
+      _stopGlide();
+      return;
+    }
+    final dt = _lastGlide == null ? 0.016 : (elapsed - _lastGlide!).inMicroseconds / 1e6;
+    _lastGlide = elapsed;
+    if (dt <= 0) return;
+    final step = diff * (1 - math.exp(-dt * 14));
+    final next = (p.pixels + step).clamp(p.minScrollExtent, p.maxScrollExtent);
+    _sc.jumpTo(next);
+    if ((p.maxScrollExtent - next).abs() <= 0.5) {
+      _sc.jumpTo(p.maxScrollExtent);
+      _stopGlide();
+    }
+  }
+
   void _contentChanged() {
-    if (_follow) stick();
+    if (!_follow) return;
+    // Glide smoothly with growing content once the session is already open.
+    if (_known != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _startGlide());
+    } else {
+      stick();
+    }
   }
 
   void _sessionChanged() {
+    _stopGlide();
     _follow = true;
     _known = null;
+    _skipEnterKeys.clear();
+    _skipEnterTexts.clear();
     stick();
   }
 
@@ -155,7 +277,7 @@ class TranscriptState extends State<Transcript> {
   void followLatest() {
     _follow = true;
     _showLatest.value = false;
-    stick();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _startGlide());
   }
 
   /// Jumps to the newest content after the next frame (twice, as lazily built extents settle).
@@ -186,11 +308,15 @@ class TranscriptState extends State<Transcript> {
     final m = n.metrics;
     final bottom = _atBottom(m);
     if (n is UserScrollNotification) {
-      if (n.direction == ScrollDirection.forward) _follow = false; // moving toward older content
+      if (n.direction == ScrollDirection.forward) {
+        _follow = false; // moving toward older content
+        _stopGlide();
+      }
       if (n.direction != ScrollDirection.idle) _showPrevious.value = n.direction == ScrollDirection.forward && !bottom && _above() != null;
       if (n.direction == ScrollDirection.idle && bottom) _follow = true;
     } else if (n is ScrollUpdateNotification && n.dragDetails != null && !bottom) {
       _follow = false;
+      _stopGlide();
     } else if (n is ScrollEndNotification && bottom) {
       _follow = true;
     }
@@ -200,9 +326,15 @@ class TranscriptState extends State<Transcript> {
     return false;
   }
 
-  /// Content or viewport size changed (streaming growth, keyboard): stay on the newest content.
+  /// Content or viewport size changed (streaming growth, keyboard): glide along with the newest content.
   bool _onMetrics(ScrollMetricsNotification n) {
-    if (_follow && !_atBottom(n.metrics)) stick();
+    if (_follow && (n.metrics.maxScrollExtent - n.metrics.pixels).abs() > 0.5) {
+      if (_known != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _startGlide());
+      } else {
+        stick();
+      }
+    }
     return false;
   }
 
@@ -285,7 +417,7 @@ class TranscriptState extends State<Transcript> {
   final Set<String> _fresh = {};
 
   Widget _rowFor(TranscriptItem it) {
-    final Object payload = it.workers ?? it.entry!;
+    final Object payload = it.workers ?? it.optimistic ?? it.entry!;
     final hit = _cache[it.key];
     if (hit != null) {
       final old = hit.$1;
@@ -294,10 +426,20 @@ class TranscriptState extends State<Transcript> {
       if (same) return hit.$2;
     }
     final w = it.workers;
+    final opt = it.optimistic;
     final Widget built = w != null
         ? WorkersStrip(w)
-        : EntryRow(it.entry!);
-    final row = MuEnter(key: ValueKey(it.key), animate: _fresh.remove(it.key), child: built);
+        : opt != null
+            ? EntryRow(PromptEntry(text: opt.text), optimistic: true)
+            : EntryRow(it.entry!);
+    final fresh = _fresh.remove(it.key);
+    final row = MuEnter(
+      key: ValueKey(it.key),
+      animate: fresh,
+      distance: opt != null ? 26 : 10,
+      spring: opt != null,
+      child: built,
+    );
     _cache[it.key] = (payload, row);
     return row;
   }
@@ -305,12 +447,20 @@ class TranscriptState extends State<Transcript> {
   @override
   Widget build(BuildContext context) {
     final store = _store;
+    final listenables = <Listenable>[store.entries, store.delegated, if (widget.optimistic != null) widget.optimistic!];
     return Stack(
       children: [
         ListenableBuilder(
-          listenable: Listenable.merge([store.entries, store.delegated]),
+          listenable: Listenable.merge(listenables),
           builder: (context, _) {
-            final items = buildTranscriptItems(store.entries.value, store.delegated.value);
+            final baseItems = buildTranscriptItems(store.entries.value, store.delegated.value);
+            final opts = widget.optimistic?.value ?? const <OptimisticPrompt>[];
+            final items = opts.isEmpty
+                ? baseItems
+                : [
+                    ...baseItems,
+                    for (final o in opts) TranscriptItem.optimistic(o, 'opt:${o.id}'),
+                  ];
             if (items.isEmpty) return _Empty(host: CoreScope.of(context).connection.host);
             final index = <String, int>{for (var i = 0; i < items.length; i++) items[i].key: i};
             final side = MediaQuery.sizeOf(context).longestSide;
@@ -325,7 +475,19 @@ class TranscriptState extends State<Transcript> {
             if (known != null) {
               _fresh.clear();
               for (var i = items.length - 1; i >= 0 && !known.contains(items[i].key); i--) {
-                _fresh.add(items[i].key);
+                final item = items[i];
+                // If a real prompt replaces an optimistic bubble, take its place without re-entering.
+                if (item.entry case final PromptEntry p) {
+                  if (_skipEnterKeys.remove(item.key)) continue;
+                  if (p.id.isEmpty) {
+                    final idx = _skipEnterTexts.indexOf(p.text.trim());
+                    if (idx >= 0) {
+                      _skipEnterTexts.removeAt(idx);
+                      continue;
+                    }
+                  }
+                }
+                _fresh.add(item.key);
               }
               // A whole chat that changed at once is not news.
               if (_fresh.length > 4) _fresh.clear();

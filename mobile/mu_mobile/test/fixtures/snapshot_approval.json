@@ -184,7 +184,9 @@
     "tasks",
     "tool_details",
     "media",
-    "check"
+    "check",
+    "watch",
+    "stages"
   ],
   "desktop_session_id": "sess-approval",
   "needs_you": [],
@@ -193,7 +195,33 @@
   "quotas": {
     "claude": null,
     "codex": null,
-    "gemini": null
+    "gemini": null,
+    "list": [
+      {
+        "id": "claude",
+        "name": "Claude",
+        "note": null,
+        "plan": null,
+        "provider": "claude",
+        "windows": []
+      },
+      {
+        "id": "codex",
+        "name": "Codex",
+        "note": null,
+        "plan": null,
+        "provider": "codex",
+        "windows": []
+      },
+      {
+        "id": "gemini",
+        "name": "Gemini",
+        "note": null,
+        "plan": null,
+        "provider": "gemini",
+        "windows": []
+      }
+    ]
   },
   "reviewing": false,
   "running": true,

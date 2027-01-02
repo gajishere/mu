@@ -11,7 +11,7 @@ import '../transport/transport.dart';
 // FFI surface: see "FFI surface" in mobile/PROTOCOL.md.
 
 /// The native ABI this binding was written for (`mu_remote_abi_version()`).
-const int kExpectedMuAbi = 2;
+const int kExpectedMuAbi = 3;
 
 /// The loaded native library speaks another ABI (or is too old to report one). Not retryable:
 /// the UI shows [message]; [failure] is `kind: internal, code: abi_mismatch`.
@@ -63,6 +63,9 @@ typedef _FreeDart = void Function(Pointer<Utf8> ptr);
 typedef _AbiNative = Uint32 Function();
 typedef _AbiDart = int Function();
 
+typedef _BytesUsedNative = Uint64 Function();
+typedef _BytesUsedDart = int Function();
+
 /// Thin, zero-codegen `dart:ffi` bridge to `libmu_remote_ffi.so` (pure Rust Iroh 1.6 QUIC client).
 ///
 /// Event stream: every event is a JSON map carrying `conn` (connection attempt id). Terminal
@@ -76,7 +79,8 @@ class MuRemoteClient {
         _send = lib.lookupFunction<_SendNative, _SendDart>('mu_remote_send'),
         _poll = lib.lookupFunction<_PollNative, _PollDart>('mu_remote_poll_event'),
         _disconnect = lib.lookupFunction<_DisconnectNative, _DisconnectDart>('mu_remote_disconnect'),
-        _free = lib.lookupFunction<_FreeNative, _FreeDart>('mu_remote_free_string');
+        _free = lib.lookupFunction<_FreeNative, _FreeDart>('mu_remote_free_string'),
+        _bytesUsed = lib.lookupFunction<_BytesUsedNative, _BytesUsedDart>('mu_remote_bytes_used');
 
   /// Loads the library and checks its ABI. Throws [MuAbiMismatch] on a wrong/missing version.
   factory MuRemoteClient.load() {
@@ -100,6 +104,10 @@ class MuRemoteClient {
   final _PollDart _poll;
   final _DisconnectDart _disconnect;
   final _FreeDart _free;
+  final _BytesUsedDart _bytesUsed;
+
+  /// Cumulative UDP-level bytes sent and received across all connections in this process.
+  int bytesUsed() => _bytesUsed();
 
   int _conn = 0;
 

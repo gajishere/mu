@@ -207,7 +207,7 @@ abstract final class MuMotion {
   static const Duration slow = Duration(milliseconds: 320);
 
   /// Pages and tabs: see `motion.dart`.
-  static const Duration page = Duration(milliseconds: 140);
+  static const Duration page = Duration(milliseconds: 260);
 
   static const Curve out = Curves.easeOutCubic;
 

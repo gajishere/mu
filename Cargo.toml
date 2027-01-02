@@ -1,6 +1,6 @@
 [package]
 name = "mu"
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 rust-version = "1.91"
 authors = ["gajishere"]
@@ -39,6 +39,7 @@ blake3 = "1"
 sha2 = "0.11"
 qrcode = { version = "0.15", default-features = false }
 flate2 = "1"
+zstd = { version = "0.13", default-features = false }
 # Already built for the interface; turns a report into the page its PDF is printed from.
 markdown = "1"
 # Pictures and videos in the conversation; both are already built for the interface.

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::backend::AgentEvent;
@@ -861,6 +861,7 @@ impl RemoteSharedState {
 #[derive(Default)]
 struct SnapshotFeed {
     seq: u64,
+    urgent: u64,
     line: Arc<str>,
 }
 
@@ -953,6 +954,16 @@ impl RemoteServerHandle {
     /// An empty `snapshot_json` sends a blank line: the sign of life phones need every few seconds
     /// (they give up after 20 s without bytes, and skip blank lines).
     pub fn push_snapshot_json(&self, snapshot_json: &str) {
+        self.push_snapshot_json_inner(snapshot_json, None);
+    }
+
+    /// Like [`Self::push_snapshot_json`], also carrying an `urgent` key so phones in quiet mode
+    /// receive attention-worthy changes immediately while other changes wait.
+    pub fn push_snapshot_json_with_urgent(&self, snapshot_json: &str, urgent: u64) {
+        self.push_snapshot_json_inner(snapshot_json, Some(urgent));
+    }
+
+    fn push_snapshot_json_inner(&self, snapshot_json: &str, urgent: Option<u64>) {
         if !self.has_subscribers() {
             return;
         }
@@ -966,6 +977,9 @@ impl RemoteServerHandle {
         line.push_str(",\"type\":\"snapshot\"}\n");
         self.feed_tx.send_modify(|f| {
             f.seq += 1;
+            if let Some(u) = urgent {
+                f.urgent = u;
+            }
             f.line = line.into();
         });
     }
@@ -1143,7 +1157,7 @@ const REVOKED_LINE: &str = "{\"type\":\"error\",\"error\":\"Device access revoke
 /// Wire protocol version announced in `welcome` and in every snapshot (`mobile/PROTOCOL.md`).
 pub const REMOTE_PROTO: u32 = 2;
 /// Optional features this desktop supports; phones hide UI for caps that are missing.
-pub const REMOTE_CAPS: [&str; 24] = [
+pub const REMOTE_CAPS: [&str; 26] = [
     "ctx",
     "lead",
     "activity",
@@ -1168,18 +1182,133 @@ pub const REMOTE_CAPS: [&str; 24] = [
     "tool_details",
     "media",
     "check",
+    "watch",
+    "stages",
 ];
 
 /// The `welcome` line sent after a successful hello.
 pub fn welcome_value(host: &str, peer_id: &str, now_ms: i64) -> Value {
-    json!({
+    welcome_value_with_enc(host, peer_id, now_ms, None)
+}
+
+/// The `welcome` line with an optional stream encoding (`"zstd"`).
+pub fn welcome_value_with_enc(host: &str, peer_id: &str, now_ms: i64, enc: Option<&str>) -> Value {
+    let mut v = json!({
         "type": "welcome",
         "host": host,
         "peer_id": peer_id,
         "proto": REMOTE_PROTO,
         "caps": REMOTE_CAPS,
         "server_now_ms": now_ms,
-    })
+    });
+    if let (Some(enc), Some(obj)) = (enc, v.as_object_mut()) {
+        obj.insert("enc".into(), json!(enc));
+    }
+    v
+}
+
+const ZSTD_LEVEL: i32 = 3;
+const ZSTD_WINDOW_LOG: u32 = 22;
+
+/// Writes lines after `welcome` either plain or through one continuous zstd stream (flushed
+/// after every line so the phone can decode each line immediately).
+enum StreamSender<W> {
+    Plain(W),
+    Zstd {
+        stream: W,
+        enc: zstd::stream::raw::Encoder<'static>,
+        out: Vec<u8>,
+    },
+}
+
+impl<W: AsyncWrite + Unpin> StreamSender<W> {
+    fn new(stream: W, use_zstd: bool) -> std::io::Result<Self> {
+        if !use_zstd {
+            return Ok(Self::Plain(stream));
+        }
+        let mut enc = zstd::stream::raw::Encoder::new(ZSTD_LEVEL)?;
+        enc.set_parameter(zstd::zstd_safe::CParameter::WindowLog(ZSTD_WINDOW_LOG))?;
+        enc.set_parameter(zstd::zstd_safe::CParameter::EnableLongDistanceMatching(true))?;
+        Ok(Self::Zstd {
+            stream,
+            enc,
+            out: Vec::with_capacity(16 * 1024),
+        })
+    }
+
+    /// Writes `line` and returns the number of bytes actually put on the wire.
+    async fn write_line(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(w) => {
+                w.write_all(line).await?;
+                Ok(line.len())
+            }
+            Self::Zstd { stream, enc, out } => {
+                use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+                out.clear();
+                let mut scratch = [0u8; 16 * 1024];
+                let mut in_buf = InBuffer::around(line);
+                while in_buf.pos() < line.len() {
+                    let mut out_buf = OutBuffer::around(&mut scratch[..]);
+                    enc.run(&mut in_buf, &mut out_buf)?;
+                    out.extend_from_slice(out_buf.as_slice());
+                }
+                loop {
+                    let mut out_buf = OutBuffer::around(&mut scratch[..]);
+                    let remaining = enc.flush(&mut out_buf)?;
+                    out.extend_from_slice(out_buf.as_slice());
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                stream.write_all(out).await?;
+                let written = out.len();
+                if out.capacity() > 256 * 1024 {
+                    out.shrink_to(16 * 1024);
+                }
+                Ok(written)
+            }
+        }
+    }
+
+    fn into_inner(self) -> W {
+        match self {
+            Self::Plain(w) => w,
+            Self::Zstd { stream, .. } => stream,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WriterTiming {
+    quiet_flush: Duration,
+    quiet_keepalive: Duration,
+}
+
+impl Default for WriterTiming {
+    fn default() -> Self {
+        Self {
+            quiet_flush: Duration::from_secs(30),
+            quiet_keepalive: Duration::from_secs(15),
+        }
+    }
+}
+
+enum WriterMsg {
+    /// A normal command reply or initial snapshot (with the feed seq before it was made).
+    Direct { made_after: u64, line: String },
+    /// Control line (revoked / too long) sent without touching snapshot state.
+    Control(String),
+    /// Per-connection `watch{on}` command: reply and switch quiet mode.
+    Watch { reply_line: String, on: bool },
+}
+
+fn hello_has_cap(hello: &Value, cap: &str) -> bool {
+    hello
+        .get("client")
+        .and_then(|c| c.get("caps"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(cap)))
 }
 
 /// Longest command line accepted after the handshake (uploads travel as inline base64).
@@ -1237,7 +1366,28 @@ async fn handle_remote_connection(
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     feed_tx: watch::Sender<SnapshotFeed>,
     revoke_tx: broadcast::Sender<String>,
+    shutdown_rx: watch::Receiver<bool>,
+) {
+    handle_remote_connection_with_timing(
+        conn,
+        shared,
+        event_tx,
+        feed_tx,
+        revoke_tx,
+        shutdown_rx,
+        WriterTiming::default(),
+    )
+    .await;
+}
+
+async fn handle_remote_connection_with_timing(
+    conn: iroh::endpoint::Connection,
+    shared: Arc<StdMutex<RemoteSharedState>>,
+    event_tx: mpsc::UnboundedSender<AgentEvent>,
+    feed_tx: watch::Sender<SnapshotFeed>,
+    revoke_tx: broadcast::Sender<String>,
     mut shutdown_rx: watch::Receiver<bool>,
+    timing: WriterTiming,
 ) {
     let remote_id = conn.remote_id().to_string();
     // Subscribed before authentication so a revoke can never slip between auth and the loop.
@@ -1333,27 +1483,41 @@ async fn handle_remote_connection(
 
     let _ = event_tx.send(AgentEvent::RemoteStatusChanged);
 
+    let use_zstd = hello_has_cap(&hello, "zstd");
     let welcome = format!(
         "{}\n",
-        welcome_value(&host_name, &remote_id, chrono::Utc::now().timestamp_millis())
+        welcome_value_with_enc(
+            &host_name,
+            &remote_id,
+            chrono::Utc::now().timestamp_millis(),
+            if use_zstd { Some("zstd") } else { None },
+        )
     );
     if send_stream.write_all(welcome.as_bytes()).await.is_err() {
         remove_connected_peer(&shared, &remote_id, &event_tx);
         return;
     }
+    let Ok(mut sender) = StreamSender::new(send_stream, use_zstd) else {
+        remove_connected_peer(&shared, &remote_id, &event_tx);
+        return;
+    };
 
     // Send initial full mu state snapshot immediately
     let init_state = dispatch_remote_cmd(&event_tx, &remote_id, "state".into(), json!({})).await;
     // A push between building that state and subscribing here is missed, so ask for one more.
     let mut feed_rx = feed_tx.subscribe();
-    let mut seen = feed_rx.borrow_and_update().seq;
+    let (mut seen, mut seen_urgent) = {
+        let f = feed_rx.borrow_and_update();
+        (f.seq, f.urgent)
+    };
     want_snapshot(&shared);
     // Each line with the newest snapshot there was before it was made.
-    let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<(u64, String)>();
+    let (direct_tx, mut direct_rx) = mpsc::unbounded_channel::<WriterMsg>();
     if let Some(init_state) = init_state {
         // The dispatch can wait up to 10 s: a revoke in that window must not still get state.
         if !is_authorized(&shared, &remote_id) {
-            let _ = send_stream.write_all(REVOKED_LINE.as_bytes()).await;
+            let _ = sender.write_line(REVOKED_LINE.as_bytes()).await;
+            let mut send_stream = sender.into_inner();
             let _ = send_stream.finish();
             let _ = tokio::time::timeout(Duration::from_millis(500), send_stream.stopped()).await;
             conn.close(1u32.into(), b"revoked");
@@ -1361,7 +1525,7 @@ async fn handle_remote_connection(
             return;
         }
         let snap_line = format!("{}\n", json!({ "type": "snapshot", "data": init_state }));
-        let _ = direct_tx.send((seen, snap_line));
+        let _ = direct_tx.send(WriterMsg::Direct { made_after: seen, line: snap_line });
     }
 
     let writer_shared = shared.clone();
@@ -1376,6 +1540,8 @@ async fn handle_remote_connection(
         // Bytes given to QUIC and not sent yet, as of `sent_before`.
         let (mut queued, mut sent_before) = (0i64, sent_now());
         let mut last_write = Instant::now();
+        let mut last_snap_sent = Instant::now();
+        let mut watching = true;
         loop {
             // A snapshot starts only when all earlier bytes have left: until then a newer one can
             // still replace it, and a reply has at most one snapshot ahead of it.
@@ -1385,11 +1551,51 @@ async fn handle_remote_connection(
             // Some lost bytes are never sent again (QUIC's own probes), so a few may stay missing, and
             // the time limit keeps signs of life coming whatever the count says.
             let drained = queued <= 16 * 1024 || last_write.elapsed() >= Duration::from_secs(10);
+
+            // Check if a held snapshot is due right now (e.g. watch just turned on, or 30 s elapsed).
+            let (has_newer, urgent_changed) = {
+                let feed = feed_rx.borrow();
+                (feed.seq != seen, feed.urgent != seen_urgent)
+            };
+            let snap_due = has_newer
+                && (watching || urgent_changed || last_snap_sent.elapsed() >= timing.quiet_flush);
+            if drained && snap_due && direct_rx.is_empty() {
+                if !is_authorized(&writer_shared, &writer_id) {
+                    break;
+                }
+                let (seq, urgent, line) = {
+                    let feed = feed_rx.borrow_and_update();
+                    (feed.seq, feed.urgent, feed.line.clone())
+                };
+                seen = seq;
+                seen_urgent = urgent;
+                let Ok(n) = sender.write_line(line.as_bytes()).await else {
+                    return;
+                };
+                queued += n as i64;
+                let now = Instant::now();
+                last_write = now;
+                last_snap_sent = now;
+                continue;
+            }
+
+            let quiet_deadline = if !watching && drained {
+                let ka = last_write + timing.quiet_keepalive;
+                let dl = if has_newer {
+                    ka.min(last_snap_sent + timing.quiet_flush)
+                } else {
+                    ka
+                };
+                Some(tokio::time::Instant::from_std(dl))
+            } else {
+                None
+            };
+
             tokio::select! {
                 biased;
                 msg = direct_rx.recv() => {
                     match msg {
-                        Some((made_after, line)) => {
+                        Some(WriterMsg::Direct { made_after, line }) => {
                             // A waiting snapshot may be older than this reply (an approval just
                             // answered): drop it for a new one, so the phone never goes back in time.
                             // One that already went out while the reply was made may be newer than
@@ -1399,11 +1605,26 @@ async fn handle_remote_connection(
                                 seen = waiting;
                                 want_snapshot(&writer_shared);
                             }
-                            queued += line.len() as i64;
-                            if send_stream.write_all(line.as_bytes()).await.is_err() {
+                            let Ok(n) = sender.write_line(line.as_bytes()).await else {
                                 return;
-                            }
+                            };
+                            queued += n as i64;
                             last_write = Instant::now();
+                        }
+                        Some(WriterMsg::Control(line)) => {
+                            let Ok(n) = sender.write_line(line.as_bytes()).await else {
+                                return;
+                            };
+                            queued += n as i64;
+                            last_write = Instant::now();
+                        }
+                        Some(WriterMsg::Watch { reply_line, on }) => {
+                            let Ok(n) = sender.write_line(reply_line.as_bytes()).await else {
+                                return;
+                            };
+                            queued += n as i64;
+                            last_write = Instant::now();
+                            watching = on;
                         }
                         None => break,
                     }
@@ -1413,21 +1634,61 @@ async fn handle_remote_connection(
                     if changed.is_err() || !is_authorized(&writer_shared, &writer_id) {
                         break;
                     }
-                    let (seq, line) = {
+                    let (seq, urgent, line) = {
                         let feed = feed_rx.borrow_and_update();
-                        (feed.seq, if feed.seq == seen { "\n".into() } else { feed.line.clone() })
+                        (feed.seq, feed.urgent, feed.line.clone())
                     };
-                    seen = seq;
-                    queued += line.len() as i64;
-                    if send_stream.write_all(line.as_bytes()).await.is_err() {
-                        return;
+                    if seq == seen {
+                        // Sign of life: every 15 s while quiet, 5 s (every feed ping) otherwise.
+                        if watching || last_write.elapsed() >= timing.quiet_keepalive {
+                            let Ok(n) = sender.write_line(b"\n").await else {
+                                return;
+                            };
+                            queued += n as i64;
+                            last_write = Instant::now();
+                        }
+                    } else if watching || urgent != seen_urgent || last_snap_sent.elapsed() >= timing.quiet_flush {
+                        seen = seq;
+                        seen_urgent = urgent;
+                        let Ok(n) = sender.write_line(line.as_bytes()).await else {
+                            return;
+                        };
+                        queued += n as i64;
+                        let now = Instant::now();
+                        last_write = now;
+                        last_snap_sent = now;
+                    } else if last_write.elapsed() >= timing.quiet_keepalive {
+                        let Ok(n) = sender.write_line(b"\n").await else {
+                            return;
+                        };
+                        queued += n as i64;
+                        last_write = Instant::now();
                     }
-                    last_write = Instant::now();
+                }
+                _ = async {
+                    if let Some(dl) = quiet_deadline {
+                        tokio::time::sleep_until(dl).await;
+                    }
+                }, if quiet_deadline.is_some() => {
+                    if !is_authorized(&writer_shared, &writer_id) {
+                        break;
+                    }
+                    // If a delayed snapshot is now due, the top of the loop will send it.
+                    if !(has_newer && last_snap_sent.elapsed() >= timing.quiet_flush)
+                        && last_write.elapsed() >= timing.quiet_keepalive
+                    {
+                        let Ok(n) = sender.write_line(b"\n").await else {
+                            return;
+                        };
+                        queued += n as i64;
+                        last_write = Instant::now();
+                    }
                 }
                 _ = tokio::time::sleep(Duration::from_millis(20)), if !drained => {}
             }
         }
         // Graceful end: let the peer read what was queued (e.g. the revoke notice) before close.
+        let mut send_stream = sender.into_inner();
         let _ = send_stream.finish();
         let _ = tokio::time::timeout(Duration::from_millis(500), send_stream.stopped()).await;
     });
@@ -1451,7 +1712,7 @@ async fn handle_remote_connection(
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
                 if hit && !is_authorized(&shared, &remote_id) {
-                    let _ = direct_tx.send((0, REVOKED_LINE.into()));
+                    let _ = direct_tx.send(WriterMsg::Control(REVOKED_LINE.into()));
                     break;
                 }
             }
@@ -1471,7 +1732,7 @@ async fn handle_remote_connection(
                     LineRead::Line => {}
                     LineRead::Eof => break,
                     LineRead::TooLong => {
-                        let _ = direct_tx.send((0, TOO_LONG_LINE.into()));
+                        let _ = direct_tx.send(WriterMsg::Control(TOO_LONG_LINE.into()));
                         break;
                     }
                 }
@@ -1493,7 +1754,7 @@ async fn handle_remote_connection(
                 };
                 // Verify device wasn't revoked mid-session
                 if !is_authorized(&shared, &remote_id) {
-                    let _ = direct_tx.send((0, REVOKED_LINE.into()));
+                    let _ = direct_tx.send(WriterMsg::Control(REVOKED_LINE.into()));
                     break;
                 }
 
@@ -1504,6 +1765,23 @@ async fn handle_remote_connection(
                     .unwrap_or("state")
                     .to_string();
                 let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+                // Per-connection quiet mode: handled right here, never sent to the UI thread.
+                if action == "watch" {
+                    let on = params.get("on").and_then(Value::as_bool).unwrap_or(true);
+                    let reply_line = format!(
+                        "{}\n",
+                        json!({
+                            "type": "reply",
+                            "id": req_id,
+                            "data": { "ok": true, "on": on },
+                        })
+                    );
+                    if direct_tx.send(WriterMsg::Watch { reply_line, on }).is_err() {
+                        break;
+                    }
+                    continue;
+                }
 
                 let made_after = feed_tx.borrow().seq;
                 let res = dispatch_remote_cmd(&event_tx, &remote_id, action, params)
@@ -1521,10 +1799,10 @@ async fn handle_remote_connection(
                 // The dispatch can wait up to 10 s: re-check right before queueing the reply, so a
                 // phone revoked in that window gets the revoke notice, not the command's result.
                 if !is_authorized(&shared, &remote_id) {
-                    let _ = direct_tx.send((0, REVOKED_LINE.into()));
+                    let _ = direct_tx.send(WriterMsg::Control(REVOKED_LINE.into()));
                     break;
                 }
-                if direct_tx.send((made_after, reply_line)).is_err() {
+                if direct_tx.send(WriterMsg::Direct { made_after, line: reply_line }).is_err() {
                     break;
                 }
             }
@@ -2702,5 +2980,382 @@ mod tests {
         let parsed: Value = serde_json::from_str(line2.trim()).unwrap();
         assert_eq!(parsed["type"], "snapshot");
         assert_eq!(parsed["data"], snap);
+    }
+
+    async fn read_zstd_line<R: AsyncRead + Unpin>(
+        reader: &mut BufReader<R>,
+        dec: &mut zstd::stream::raw::Decoder<'static>,
+        dec_out: &mut Vec<u8>,
+        dec_pos: &mut usize,
+        dec_len: &mut usize,
+        dec_may_have_more: &mut bool,
+        line_buf: &mut Vec<u8>,
+    ) -> Option<String> {
+        use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+        loop {
+            if *dec_pos < *dec_len {
+                let avail = &dec_out[*dec_pos..*dec_len];
+                if let Some(i) = avail.iter().position(|b| *b == b'\n') {
+                    line_buf.extend_from_slice(&avail[..i]);
+                    *dec_pos += i + 1;
+                    let out = std::mem::take(line_buf);
+                    return Some(String::from_utf8(out).unwrap());
+                }
+                line_buf.extend_from_slice(avail);
+                *dec_pos = 0;
+                *dec_len = 0;
+            }
+            if *dec_may_have_more {
+                let mut in_b = InBuffer::around(&[]);
+                let mut out_b = OutBuffer::around(&mut dec_out[..]);
+                dec.run(&mut in_b, &mut out_b).unwrap();
+                let produced = out_b.pos();
+                *dec_pos = 0;
+                *dec_len = produced;
+                *dec_may_have_more = produced == dec_out.len();
+                if produced > 0 {
+                    continue;
+                }
+            }
+            let chunk = reader.fill_buf().await.ok()?;
+            if chunk.is_empty() {
+                return None;
+            }
+            let mut in_b = InBuffer::around(chunk);
+            let mut out_b = OutBuffer::around(&mut dec_out[..]);
+            dec.run(&mut in_b, &mut out_b).unwrap();
+            let consumed = in_b.pos();
+            let produced = out_b.pos();
+            reader.consume(consumed);
+            *dec_pos = 0;
+            *dec_len = produced;
+            *dec_may_have_more = produced == dec_out.len();
+        }
+    }
+
+    #[tokio::test]
+    async fn zstd_stream_round_trip_and_legacy_plain_over_in_process_connection() {
+        let _cleanup = TestFileCleanup::new();
+        let bind = || {
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")
+                .unwrap()
+        };
+        let server_ep = bind()
+            .alpns(vec![MU_REMOTE_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client_ep = bind().bind().await.unwrap();
+        let phone = PairedDevice {
+            endpoint_id: client_ep.id().to_string(),
+            ..dev("", chrono::Utc::now().timestamp())
+        };
+        let shared = Arc::new(StdMutex::new(RemoteSharedState::new(
+            "PC".into(),
+            String::new(),
+            None,
+            vec![phone],
+            90,
+        )));
+        let (shutdown_tx, sd_rx) = watch::channel(false);
+        let (feed_tx, _) = watch::channel(SnapshotFeed::default());
+        let (revoke_tx, _) = broadcast::channel::<String>(8);
+        let handle = RemoteServerHandle {
+            shutdown_tx,
+            feed_tx: feed_tx.clone(),
+            revoke_tx: revoke_tx.clone(),
+            shared: shared.clone(),
+        };
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let addr = EndpointAddr::new(server_ep.id()).with_ip_addr(server_ep.bound_sockets()[0]);
+
+        // Handle two connections: first with zstd cap, second legacy (no zstd cap).
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let conn = server_ep.accept().await.unwrap().await.unwrap();
+                handle_remote_connection(
+                    conn,
+                    shared.clone(),
+                    ev_tx.clone(),
+                    feed_tx.clone(),
+                    revoke_tx.clone(),
+                    sd_rx.clone(),
+                )
+                .await;
+            }
+        });
+        let ui = tokio::spawn(async move {
+            while let Some(ev) = ev_rx.recv().await {
+                if let AgentEvent::RemoteCommand { action, reply, .. } = ev {
+                    let _ = reply.lock().unwrap().take().unwrap().send(json!({"ok": true, "action": action}));
+                }
+            }
+        });
+
+        // 1) zstd-capable phone: welcome has enc:"zstd", 3 growing snapshots + reply in between.
+        let conn = client_ep.connect(addr.clone(), MU_REMOTE_ALPN).await.unwrap();
+        let (mut send, recv) = conn.open_bi().await.unwrap();
+        let hello = json!({
+            "type": "hello",
+            "token": "",
+            "device_name": "Pixel",
+            "client": { "proto": 2, "app_version": "0.5.0", "caps": ["ctx", "zstd"] }
+        });
+        send.write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+        let mut reader = BufReader::new(recv);
+        let mut welcome_str = String::new();
+        reader.read_line(&mut welcome_str).await.unwrap();
+        let w: Value = serde_json::from_str(welcome_str.trim()).unwrap();
+        assert_eq!(w["type"], "welcome");
+        assert_eq!(w["enc"], "zstd");
+        assert!(w["caps"].as_array().unwrap().iter().any(|c| c == "watch"));
+
+        let mut dec = zstd::stream::raw::Decoder::new().unwrap();
+        let mut dec_out = vec![0u8; 64 * 1024];
+        let (mut dec_pos, mut dec_len, mut dec_may_have_more) = (0usize, 0usize, false);
+        let mut line_buf = Vec::new();
+
+        // Initial snapshot
+        let init_line = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_zstd_line(&mut reader, &mut dec, &mut dec_out, &mut dec_pos, &mut dec_len, &mut dec_may_have_more, &mut line_buf),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let init_v: Value = serde_json::from_str(&init_line).unwrap();
+        assert_eq!(init_v["type"], "snapshot");
+
+        // Push 3 growing ~200 KB snapshots with a command reply in between, each received without any later push.
+        let mut body = "hello_repetitive_payload_".repeat(8200); // ~205 KB
+        handle.push_snapshot(&json!({"n": 1, "body": body}));
+        let s1: Value = serde_json::from_str(
+            &tokio::time::timeout(
+                Duration::from_secs(5),
+                read_zstd_line(&mut reader, &mut dec, &mut dec_out, &mut dec_pos, &mut dec_len, &mut dec_may_have_more, &mut line_buf),
+            )
+            .await
+            .expect("200 KB snapshot 1 must arrive without a later push")
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(s1["data"]["n"], 1);
+        assert_eq!(s1["data"]["body"], body);
+
+        // Cancel a read mid-wait, then send a command and read its reply
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(20),
+                read_zstd_line(&mut reader, &mut dec, &mut dec_out, &mut dec_pos, &mut dec_len, &mut dec_may_have_more, &mut line_buf),
+            )
+            .await
+            .is_err()
+        );
+        send.write_all(b"{\"id\":\"r1\",\"action\":\"ping\",\"params\":{}}\n").await.unwrap();
+        let r1: Value = serde_json::from_str(
+            &tokio::time::timeout(
+                Duration::from_secs(5),
+                read_zstd_line(&mut reader, &mut dec, &mut dec_out, &mut dec_pos, &mut dec_len, &mut dec_may_have_more, &mut line_buf),
+            )
+            .await
+            .expect("reply r1 must arrive")
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(r1["type"], "reply");
+        assert_eq!(r1["id"], "r1");
+
+        body.push_str("more text 2 ");
+        handle.push_snapshot(&json!({"n": 2, "body": body}));
+        let s2: Value = serde_json::from_str(
+            &tokio::time::timeout(
+                Duration::from_secs(5),
+                read_zstd_line(&mut reader, &mut dec, &mut dec_out, &mut dec_pos, &mut dec_len, &mut dec_may_have_more, &mut line_buf),
+            )
+            .await
+            .expect("200 KB snapshot 2 must arrive without a later push")
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(s2["data"]["n"], 2);
+
+        body.push_str("even more text 3");
+        handle.push_snapshot(&json!({"n": 3, "body": body}));
+        let s3: Value = serde_json::from_str(
+            &tokio::time::timeout(
+                Duration::from_secs(5),
+                read_zstd_line(&mut reader, &mut dec, &mut dec_out, &mut dec_pos, &mut dec_len, &mut dec_may_have_more, &mut line_buf),
+            )
+            .await
+            .expect("200 KB snapshot 3 must arrive without a later push")
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(s3["data"]["n"], 3);
+        assert_eq!(s3["data"]["body"], body);
+        conn.close(0u32.into(), b"bye");
+
+        // 2) Legacy phone (no zstd cap): no enc in welcome, plain snapshots.
+        let (conn2, _send2, mut lines2) = dial(&client_ep, addr, "").await;
+        let w2: Value = serde_json::from_str(&lines2.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(w2["type"], "welcome");
+        assert!(w2.get("enc").is_none(), "legacy phone must not get enc");
+        let init2: Value = serde_json::from_str(&lines2.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(init2["type"], "snapshot");
+        conn2.close(0u32.into(), b"bye");
+
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+        ui.abort();
+    }
+
+    #[tokio::test]
+    async fn zstd_size_50_growing_200kb_snapshots_under_5_percent() {
+        let mut sink: Vec<u8> = Vec::new();
+        let mut sender = StreamSender::new(&mut sink, true).unwrap();
+        // Realistic ~200 KB JSON snapshot with varied content growing by 40 chars per push.
+        let mut entries = String::with_capacity(210 * 1024);
+        for i in 0..1800 {
+            use std::fmt::Write;
+            let _ = write!(
+                entries,
+                "{{\"kind\":\"turn\",\"id\":\"t{i}\",\"body\":\"Step {i}: updated module_{i}.rs and verified test_{i} passes with status ok.\"}},"
+            );
+        }
+        let mut tail = String::new();
+        let mut plain_total = 0usize;
+        let mut wire_total = 0usize;
+        for step in 0..50 {
+            tail.push_str(&format!("chunk-{step:02}: streaming forty characters here!!"));
+            let line = format!(
+                "{{\"type\":\"snapshot\",\"data\":{{\"entries\":[{entries}{{\"kind\":\"turn\",\"body\":\"{tail}\"}}],\"server_now_ms\":{}}}}}\n",
+                1_700_000_000_000u64 + step * 350
+            );
+            plain_total += line.len();
+            wire_total += sender.write_line(line.as_bytes()).await.unwrap();
+        }
+        let pct = (wire_total as f64 / plain_total as f64) * 100.0;
+        eprintln!("zstd_size_test: plain={plain_total} bytes, wire={wire_total} bytes ({pct:.3}%)");
+        assert!(plain_total > 50 * 100_000, "expected ~200 KB per snapshot");
+        assert!(wire_total * 20 < plain_total, "expected <5% of plain bytes, got {pct:.2}% ({wire_total}/{plain_total})");
+    }
+
+    #[tokio::test]
+    async fn quiet_mode_waits_for_text_sends_urgent_at_once_and_flushes_on_watch_on() {
+        let _cleanup = TestFileCleanup::new();
+        let bind = || {
+            Endpoint::builder(presets::Minimal)
+                .relay_mode(iroh::RelayMode::Disabled)
+                .clear_ip_transports()
+                .bind_addr("127.0.0.1:0")
+                .unwrap()
+        };
+        let server_ep = bind()
+            .alpns(vec![MU_REMOTE_ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let client_ep = bind().bind().await.unwrap();
+        let phone = PairedDevice {
+            endpoint_id: client_ep.id().to_string(),
+            ..dev("", chrono::Utc::now().timestamp())
+        };
+        let shared = Arc::new(StdMutex::new(RemoteSharedState::new(
+            "PC".into(),
+            String::new(),
+            None,
+            vec![phone],
+            90,
+        )));
+        let (shutdown_tx, sd_rx) = watch::channel(false);
+        let (feed_tx, _) = watch::channel(SnapshotFeed::default());
+        let (revoke_tx, _) = broadcast::channel::<String>(8);
+        let handle = RemoteServerHandle {
+            shutdown_tx,
+            feed_tx: feed_tx.clone(),
+            revoke_tx: revoke_tx.clone(),
+            shared: shared.clone(),
+        };
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<AgentEvent>();
+        let addr = EndpointAddr::new(server_ep.id()).with_ip_addr(server_ep.bound_sockets()[0]);
+        let server = tokio::spawn(async move {
+            let conn = server_ep.accept().await.unwrap().await.unwrap();
+            handle_remote_connection_with_timing(
+                conn,
+                shared,
+                ev_tx,
+                feed_tx,
+                revoke_tx,
+                sd_rx,
+                WriterTiming {
+                    quiet_flush: Duration::from_secs(30),
+                    quiet_keepalive: Duration::from_secs(15),
+                },
+            )
+            .await;
+        });
+        let ui = tokio::spawn(async move {
+            while let Some(ev) = ev_rx.recv().await {
+                if let AgentEvent::RemoteCommand { action, reply, .. } = ev {
+                    assert_ne!(action, "watch", "watch must never reach the UI thread");
+                    let _ = reply.lock().unwrap().take().unwrap().send(json!({"n": 0}));
+                }
+            }
+        });
+
+        let (conn, mut send, mut lines) = dial(&client_ep, addr, "").await;
+        // Consume welcome + initial snapshot
+        let _w = lines.next_line().await.unwrap().unwrap();
+        let _init = lines.next_line().await.unwrap().unwrap();
+
+        // Turn quiet mode ON (watch{on:false})
+        send.write_all(b"{\"id\":\"w1\",\"action\":\"watch\",\"params\":{\"on\":false}}\n").await.unwrap();
+        let r: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(r["type"], "reply");
+        assert_eq!(r["id"], "w1");
+        assert_eq!(r["data"]["ok"], true);
+        assert_eq!(r["data"]["on"], false);
+
+        // Non-urgent text change waits (urgent stays 0)
+        handle.push_snapshot_json_with_urgent("{\"n\":1,\"text\":\"streaming\"}", 0);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), lines.next_line()).await.is_err(),
+            "non-urgent change must wait in quiet mode"
+        );
+
+        // Urgent/attention change goes out at once (urgent bumps to 1)
+        handle.push_snapshot_json_with_urgent("{\"n\":2,\"attention\":{\"seq\":1}}", 1);
+        let u: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await.unwrap().unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(u["type"], "snapshot");
+        assert_eq!(u["data"]["n"], 2);
+
+        // Another non-urgent change waits (urgent stays 1)
+        handle.push_snapshot_json_with_urgent("{\"n\":3,\"text\":\"more\"}", 1);
+        handle.push_snapshot_json_with_urgent("{\"n\":4,\"text\":\"newest\"}", 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), lines.next_line()).await.is_err(),
+            "non-urgent updates must stay held"
+        );
+
+        // watch{on:true} replies and sends the newest waiting snapshot (n=4) at once!
+        send.write_all(b"{\"id\":\"w2\",\"action\":\"watch\",\"params\":{\"on\":true}}\n").await.unwrap();
+        let r2: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(r2["id"], "w2");
+        assert_eq!(r2["data"]["on"], true);
+        let s4: Value = serde_json::from_str(
+            &tokio::time::timeout(Duration::from_secs(2), lines.next_line()).await.unwrap().unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(s4["type"], "snapshot");
+        assert_eq!(s4["data"]["n"], 4);
+
+        conn.close(0u32.into(), b"bye");
+        let _ = tokio::time::timeout(Duration::from_secs(5), server).await;
+        ui.abort();
     }
 }

@@ -24,8 +24,15 @@ class _Settle extends Curve {
 
 const Curve kSettle = _Settle();
 
+/// One soft critically-damped spring (no overshoot) for things that move under the finger or change place:
+/// sheets, drawer, menus, the dock pill, toggles, and moving list rows.
+final SpringDescription kSoftSpring = SpringDescription.withDampingRatio(mass: 1, stiffness: 420, ratio: 1.0);
+
+/// Slight overshoot for small things only: button icon morph, badge pop, toggle knob. Never for pages or sheets.
+final SpringDescription kSnapSpring = SpringDescription.withDampingRatio(mass: 1, stiffness: 520, ratio: 0.78);
+
 /// How far a page or tab travels while it cross-fades.
-const double _kShift = 12;
+const double _kShift = 24;
 
 // -- pages ---------------------------------------------------------------------------------------------------------
 
@@ -44,11 +51,11 @@ class MuPageTransitionsBuilder extends PageTransitionsBuilder {
       child: child,
       builder: (context, child) {
         final held = route.popGestureInProgress;
-        final v = held ? 1.0 : MuMotion.out.transform(animation.value);
-        final under = MuMotion.out.transform(secondaryAnimation.value);
+        final v = held ? 1.0 : kSettle.transform(animation.value);
+        final under = kSettle.transform(secondaryAnimation.value);
         return Opacity(
           opacity: v,
-          child: Transform.translate(offset: Offset(_kShift * (1 - v) - (held ? 0 : _kShift * under), 0), child: child),
+          child: Transform.translate(offset: Offset(_kShift * (1 - v) - (held ? 0 : _kShift * 0.45 * under), 0), child: child),
         );
       },
     );
@@ -107,7 +114,7 @@ class _MuTabStackState extends State<MuTabStack> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final dir = widget.index >= _from ? 1.0 : -1.0;
-    final v = CurvedAnimation(parent: _c, curve: MuMotion.out);
+    final v = CurvedAnimation(parent: _c, curve: kSettle);
     return Stack(
       children: [
         for (final (i, page) in widget.pages.indexed)
@@ -169,9 +176,11 @@ class MuExpand extends StatelessWidget {
 
 /// A new row rises a few pixels while it fades in. Only its first build counts.
 class MuEnter extends StatefulWidget {
-  const MuEnter({super.key, required this.animate, required this.child});
+  const MuEnter({super.key, required this.animate, required this.child, this.distance = 10, this.spring = false});
   final bool animate;
   final Widget child;
+  final double distance;
+  final bool spring;
 
   @override
   State<MuEnter> createState() => _MuEnterState();
@@ -179,11 +188,21 @@ class MuEnter extends StatefulWidget {
 
 class _MuEnterState extends State<MuEnter> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(vsync: this, duration: MuMotion.base, value: widget.animate ? 0 : 1);
+  bool _started = false;
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.animate) _c.forward();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (!widget.animate) return;
+    if (MediaQuery.maybeDisableAnimationsOf(context) == true) {
+      _c.value = 1;
+    } else if (widget.spring) {
+      _c.animateWith(SpringSimulation(kSoftSpring, 0, 1, 0, snapToEnd: true));
+    } else {
+      _c.forward();
+    }
   }
 
   @override
@@ -197,8 +216,8 @@ class _MuEnterState extends State<MuEnter> with SingleTickerProviderStateMixin {
         animation: _c,
         child: widget.child,
         builder: (context, child) {
-          final v = MuMotion.out.transform(_c.value);
-          return Opacity(opacity: v, child: Transform.translate(offset: Offset(0, 10 * (1 - v)), child: child));
+          final v = widget.spring ? _c.value : kSettle.transform(_c.value);
+          return Opacity(opacity: v.clamp(0.0, 1.0), child: Transform.translate(offset: Offset(0, widget.distance * (1 - v)), child: child));
         },
       );
 }
@@ -209,8 +228,14 @@ class _MuEnterState extends State<MuEnter> with SingleTickerProviderStateMixin {
 /// [MuTallSheet]: both keep their close button on screen whatever is scrolled.
 Future<T?> showMuSheet<T>(BuildContext context, WidgetBuilder builder) {
   FocusManager.instance.primaryFocus?.unfocus();
-  return showModalBottomSheet<T>(
-    context: context,
+  final nav = Navigator.of(context);
+  final localizations = MaterialLocalizations.of(context);
+  return nav.push(_MuSheetRoute<T>(
+    builder: builder,
+    capturedThemes: InheritedTheme.capture(from: context, to: nav.context),
+    barrierLabel: localizations.scrimLabel,
+    barrierOnTapHint: localizations.scrimOnTapHint(localizations.bottomSheetLabel),
+    modalBarrierColor: Theme.of(context).bottomSheetTheme.modalBarrierColor,
     isScrollControlled: true,
     useSafeArea: true,
     clipBehavior: Clip.antiAlias, // the header paints over the rounded corners otherwise
@@ -220,15 +245,55 @@ Future<T?> showMuSheet<T>(BuildContext context, WidgetBuilder builder) {
       curve: kSettle,
       reverseCurve: Curves.easeInCubic,
     ),
-    builder: builder,
-  );
+  ));
+}
+
+/// A [ModalBottomSheetRoute] whose scrim always pops the sheet on tap, even when an inner [PopScope] intercepts
+/// Android's system back to step backward inside the sheet.
+class _MuSheetRoute<T> extends ModalBottomSheetRoute<T> {
+  _MuSheetRoute({
+    required super.builder,
+    required super.capturedThemes,
+    super.barrierLabel,
+    super.barrierOnTapHint,
+    super.modalBarrierColor,
+    required super.isScrollControlled,
+    super.useSafeArea,
+    super.clipBehavior,
+    super.sheetAnimationStyle,
+  });
+
+  @override
+  Widget buildModalBarrier() {
+    if (barrierColor.a != 0 && !offstage) {
+      final color = animation!.drive(
+        ColorTween(begin: barrierColor.withValues(alpha: 0), end: barrierColor).chain(CurveTween(curve: barrierCurve)),
+      );
+      return AnimatedModalBarrier(
+        color: color,
+        dismissible: barrierDismissible,
+        semanticsLabel: barrierLabel,
+        barrierSemanticsDismissible: semanticsDismissible,
+        semanticsOnTapHint: barrierOnTapHint,
+        onDismiss: () => navigator?.pop(),
+      );
+    }
+    return ModalBarrier(
+      dismissible: barrierDismissible,
+      semanticsLabel: barrierLabel,
+      barrierSemanticsDismissible: semanticsDismissible,
+      semanticsOnTapHint: barrierOnTapHint,
+      onDismiss: () => navigator?.pop(),
+    );
+  }
 }
 
 /// Handle, close button, title. Never part of what scrolls.
 class MuSheetHeader extends StatelessWidget {
-  const MuSheetHeader(this.title, {super.key, this.trailing});
+  const MuSheetHeader(this.title, {super.key, this.trailing, this.onClose});
   final String title;
   final Widget? trailing;
+  final VoidCallback? onClose;
 
   @override
   Widget build(BuildContext context) => ColoredBox(
@@ -246,7 +311,7 @@ class MuSheetHeader extends StatelessWidget {
                     label: 'Close',
                     color: MuColors.ink1,
                     filled: true,
-                    onPressed: () => Navigator.of(context).maybePop(),
+                    onPressed: onClose ?? () => Navigator.of(context).maybePop(),
                   ),
                   Expanded(
                     child: Semantics(
@@ -266,13 +331,14 @@ class MuSheetHeader extends StatelessWidget {
 
 /// A sheet as tall as its content, up to the screen. [child] scrolls; [footer] stays below it.
 class MuSheet extends StatelessWidget {
-  const MuSheet({super.key, required this.title, required this.child, this.footer, this.pinned});
+  const MuSheet({super.key, required this.title, required this.child, this.footer, this.pinned, this.onClose});
   final String title;
   final Widget child;
 
   /// Between the title and what scrolls.
   final Widget? pinned;
   final Widget? footer;
+  final VoidCallback? onClose;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -281,7 +347,7 @@ class MuSheet extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            MuSheetHeader(title),
+            MuSheetHeader(title, onClose: onClose),
             if (pinned != null) pinned!,
             Flexible(
               child: SingleChildScrollView(
@@ -356,9 +422,9 @@ class _MenuRoute extends PopupRoute<void> {
   @override
   String? get barrierLabel => 'Close menu';
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 130);
+  Duration get transitionDuration => const Duration(milliseconds: 220);
   @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 90);
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 140);
 
   @override
   Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
@@ -400,7 +466,7 @@ class _Grow extends StatelessWidget {
         animation: animation,
         child: child,
         builder: (context, child) {
-          final v = MuMotion.out.transform(animation.value);
+          final v = kSettle.transform(animation.value);
           final closing = animation.status == AnimationStatus.reverse || animation.status == AnimationStatus.dismissed;
           return Opacity(
             opacity: v,
@@ -428,15 +494,13 @@ class MuDrawer extends StatefulWidget {
 
 class MuDrawerState extends State<MuDrawer> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(vsync: this)
-    ..addStatusListener((_) {
+    ..addStatusListener((s) {
       // Opened or closed: Back means something else now.
-      final shown = _c.value > 0;
+      final shown = s == AnimationStatus.forward || _c.value > 0;
       if (shown != _shown && mounted) setState(() => _shown = shown);
     });
   bool _shown = false;
   double _width = 300;
-
-  static final _spring = SpringDescription.withDampingRatio(mass: 1, stiffness: 1100);
 
   void open() {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -454,7 +518,7 @@ class MuDrawerState extends State<MuDrawer> with SingleTickerProviderStateMixin 
       return;
     }
     if (to > 0 && !_shown) setState(() => _shown = true);
-    _c.animateWith(SpringSimulation(_spring, _c.value, to, velocity, snapToEnd: true)).whenComplete(() {
+    _c.animateWith(SpringSimulation(kSoftSpring, _c.value, to, velocity, snapToEnd: true)).whenComplete(() {
       if (mounted && to == 0) setState(() => _shown = false);
     });
   }

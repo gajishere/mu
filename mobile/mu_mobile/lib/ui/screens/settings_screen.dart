@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import '../../protocol/protocol.dart';
 import '../../state/app_version.dart';
 import '../../state/connection_controller.dart';
+import '../../state/mu_core.dart';
 import '../../state/notification_backend.dart' show NotifPermission;
 import '../../state/notification_service.dart' show StayStatus;
 import '../../state/session_store.dart';
@@ -140,6 +143,7 @@ class SettingsScreen extends StatelessWidget {
                         _Kv('Status', _stateWord(conn.state)),
                         _Kv('This phone', conn.deviceName),
                         _Kv('Protocol', caps.isLegacy ? 'Older desktop' : 'v${caps.proto}'),
+                        const _DataUsageRow(),
                         Pressable(
                           radius: 0,
                           semanticLabel: 'Forget this desktop',
@@ -241,6 +245,46 @@ class _Note extends StatelessWidget {
       );
 }
 
+/// Shows monthly data usage and refreshes when Settings opens and every 5 s while visible.
+class _DataUsageRow extends StatefulWidget {
+  const _DataUsageRow();
+
+  @override
+  State<_DataUsageRow> createState() => _DataUsageRowState();
+}
+
+class _DataUsageRowState extends State<_DataUsageRow> {
+  Timer? _timer;
+  MuCore? _core;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final core = CoreScope.of(context);
+    if (!identical(_core, core)) {
+      _core = core;
+      core.refreshDataUsage();
+      _timer?.cancel();
+      _timer = Timer.periodic(const Duration(seconds: 5), (_) => core.refreshDataUsage());
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final core = _core ?? CoreScope.of(context);
+    return ValueListenableBuilder<int>(
+      valueListenable: core.dataUsedThisMonth,
+      builder: (_, bytes, __) => _Kv('Data used this month', MuCore.formatDataUsage(bytes)),
+    );
+  }
+}
+
 /// A fact: its name on the left, its value at the end, or below it when the text is large.
 class _Kv extends StatelessWidget {
   const _Kv(this.k, this.v);
@@ -248,20 +292,33 @@ class _Kv extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final value = Text(v, style: MuText.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis);
     final stacked = MediaQuery.textScalerOf(context).scale(12) > 12 * 1.35;
+    final value = Text(
+      v,
+      style: MuText.bodySmall,
+      textAlign: stacked ? TextAlign.start : TextAlign.end,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+    );
     return Container(
       constraints: const BoxConstraints(minHeight: 48),
       padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x2),
       alignment: Alignment.centerLeft,
       child: stacked
           ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(k, style: MuText.body), value])
-          : Row(
-              children: [
-                Text(k, style: MuText.body.copyWith(height: 1.3)),
-                const SizedBox(width: MuSpace.x4),
-                Expanded(child: Align(alignment: Alignment.centerRight, child: value)),
-              ],
+          : LayoutBuilder(
+              builder: (context, constraints) => Row(
+                children: [
+                  Expanded(
+                    child: Text(k, style: MuText.body.copyWith(height: 1.3), maxLines: 2, overflow: TextOverflow.ellipsis),
+                  ),
+                  const SizedBox(width: MuSpace.x4),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: constraints.maxWidth * 0.55),
+                    child: value,
+                  ),
+                ],
+              ),
             ),
     );
   }

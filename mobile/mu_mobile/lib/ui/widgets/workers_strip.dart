@@ -23,7 +23,7 @@ class WorkersStrip extends StatelessWidget {
     final shown = items.take(_maxLines).toList();
     final title = running > 0 ? 'Workers  ·  $running running' : 'Workers  ·  ${items.length} done';
     return Padding(
-      padding: const EdgeInsets.only(bottom: MuSpace.x4),
+      padding: const EdgeInsets.only(bottom: MuSpace.x6),
       child: Pressable(
         radius: MuRadius.lg,
         minSize: const Size(48, 56),

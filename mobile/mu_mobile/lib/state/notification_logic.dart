@@ -142,7 +142,10 @@ class NotificationPolicy {
   }
 
   static String _clip(String text, String fallback) {
-    final t = text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    final plain = text
+        .replaceAll(RegExp(r'^[ \t]*(?:#{1,6} |> )+', multiLine: true), '')
+        .replaceAll(RegExp(r'\*\*|__|`'), '');
+    final t = plain.trim().replaceAll(RegExp(r'\s+'), ' ');
     final base = t.isEmpty ? fallback : t;
     return base.length > 140 ? '${base.substring(0, 139)}…' : base;
   }

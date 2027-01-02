@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mu_mobile/protocol/protocol.dart';
 import 'package:mu_mobile/transport/ffi_transport.dart';
 import 'package:mu_mobile/transport/scheduler.dart';
 import 'package:mu_mobile/transport/transport.dart';
@@ -245,5 +246,169 @@ void main() {
     sched.advance(const Duration(milliseconds: 60));
     await Future<void>.delayed(Duration.zero);
     expect(events.whereType<WelcomeEvent>().length, 1);
+  });
+
+  test('_same entries rebuild identical Map and MuEntry instances; bad index disconnects once and recovers on reconnect', () async {
+    final e0 = {'kind': 'prompt', 'id': 'p1', 'text': 'hello'};
+    final e1 = {'kind': 'turn', 'id': 't1', 'body': 'first'};
+    b.push({
+      'type': 'snapshot',
+      'data': {
+        'active_session_id': 's1',
+        'active_session': {'id': 's1', 'entries': [e0, e1]},
+      },
+    });
+    await flush();
+    final snap1 = events.whereType<SnapshotEvent>().last.data;
+    final list1 = (snap1['active_session'] as Map)['entries'] as List;
+    final parsed1 = MuEntry.parse(list1[0] as Map<String, dynamic>);
+
+    // Second snapshot uses _same for index 0 and updates index 1.
+    b.push({
+      'type': 'snapshot',
+      'data': {
+        'active_session_id': 's1',
+        'active_session': {
+          'id': 's1',
+          'entries': [
+            {'_same': 0},
+            {'kind': 'turn', 'id': 't1', 'body': 'second'},
+          ],
+        },
+      },
+    });
+    await flush();
+    final snap2 = events.whereType<SnapshotEvent>().last.data;
+    final list2 = (snap2['active_session'] as Map)['entries'] as List;
+    expect(identical(list1[0], list2[0]), isTrue, reason: 'unchanged entry reuses exact Map instance');
+    expect(identical(parsed1, MuEntry.parse(list2[0] as Map<String, dynamic>)), isTrue,
+        reason: 'MuEntry.parse reuses cached instance via Expando');
+    expect((list2[1] as Map)['body'], 'second');
+
+    // Out-of-range _same index (even with another bad snapshot queued behind it):
+    // drops the snapshot, disconnects the binding, and reports exactly one retryable network disconnect.
+    final countBefore = events.whereType<SnapshotEvent>().length;
+    final badSnap = {
+      'type': 'snapshot',
+      'data': {
+        'active_session_id': 's1',
+        'active_session': {
+          'id': 's1',
+          'entries': [
+            {'_same': 99},
+          ],
+        },
+      },
+    };
+    b.push(badSnap);
+    b.push(badSnap);
+    await flush();
+    expect(events.whereType<SnapshotEvent>().length, countBefore);
+    expect(b.disconnects, 1);
+    final statuses = events.whereType<StatusEvent>().toList();
+    expect(statuses, hasLength(1));
+    expect(statuses.single.state, 'disconnected');
+    expect(statuses.single.kind, 'network');
+    expect(statuses.single.retryable, isTrue);
+
+    // After reconnecting, a full snapshot is delivered and shown.
+    b.incoming.clear();
+    await t.connect(_params);
+    b.push({
+      'type': 'snapshot',
+      'data': {
+        'active_session_id': 's1',
+        'active_session': {
+          'id': 's1',
+          'entries': [
+            {'kind': 'prompt', 'id': 'p2', 'text': 'recovered'},
+          ],
+        },
+      },
+    });
+    await flush();
+    expect(events.whereType<SnapshotEvent>().length, countBefore + 1);
+    final recovered = (events.whereType<SnapshotEvent>().last.data['active_session'] as Map)['entries'] as List;
+    expect((recovered.single as Map)['text'], 'recovered');
+  });
+
+  test('undecodable large or snapshot frame disconnects once and recovers on reconnect', () async {
+    final tr = FfiTransport(b, scheduler: sched, isolateThreshold: 64);
+    final ev = <TransportEvent>[];
+    tr.events.listen(ev.add);
+    await tr.connect(_params);
+
+    // Large corrupt frame (off-isolate decode throws) followed by another corrupt frame.
+    b.incoming.add('{"type":"snapshot","data":{"pad":"${'x' * 120}"'); // truncated JSON
+    b.incoming.add('{"type":"snapshot","data":{"pad":"${'y' * 120}"');
+    await tr.pump();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(b.disconnects, 1);
+    final statuses = ev.whereType<StatusEvent>().toList();
+    expect(statuses, hasLength(1));
+    expect(statuses.single.state, 'disconnected');
+    expect(statuses.single.kind, 'network');
+    expect(statuses.single.retryable, isTrue);
+
+    // Reconnect and receive a full snapshot cleanly.
+    b.incoming.clear();
+    await tr.connect(_params);
+    b.push({
+      'type': 'snapshot',
+      'data': {
+        'active_session_id': 's1',
+        'active_session': {
+          'id': 's1',
+          'entries': [
+            {'kind': 'prompt', 'id': 'p3', 'text': 'after-big-corrupt'},
+          ],
+        },
+      },
+    });
+    await tr.pump();
+    await Future<void>.delayed(Duration.zero);
+    final snaps = ev.whereType<SnapshotEvent>().toList();
+    expect(snaps, hasLength(1));
+    final entries = (snaps.single.data['active_session'] as Map)['entries'] as List;
+    expect((entries.single as Map)['text'], 'after-big-corrupt');
+
+    // Small undecodable snapshot frame also triggers a single retryable disconnect.
+    b.incoming.add('{"type":"snapshot","data":broken}');
+    await tr.pump();
+    await Future<void>.delayed(Duration.zero);
+    expect(b.disconnects, 2);
+    expect(ev.whereType<StatusEvent>(), hasLength(2));
+    expect(ev.whereType<StatusEvent>().last.retryable, isTrue);
+    tr.dispose();
+  });
+
+  test('polling slows to 150ms after 2s idle and returns to 50ms on event or request', () async {
+    // Advance exactly 2.0s with no events -> at t=2000ms timer fires and switches to 150ms (next tick at 2150ms).
+    sched.advance(const Duration(milliseconds: 2000));
+    b.push({'type': 'welcome', 'host': 'h'});
+    // After 60ms (t=2060ms), 150ms timer has not fired yet.
+    sched.advance(const Duration(milliseconds: 60));
+    await Future<void>.delayed(Duration.zero);
+    expect(events.whereType<WelcomeEvent>(), isEmpty);
+    // After another 100ms (t=2160ms), 150ms timer fires and switches back to 50ms.
+    sched.advance(const Duration(milliseconds: 100));
+    await Future<void>.delayed(Duration.zero);
+    expect(events.whereType<WelcomeEvent>().length, 1);
+
+    // Next event is picked up within 50ms.
+    b.push({'type': 'welcome', 'host': 'h2'});
+    sched.advance(const Duration(milliseconds: 55));
+    await Future<void>.delayed(Duration.zero);
+    expect(events.whereType<WelcomeEvent>().length, 2);
+
+    // Idle again -> 150ms; then a request() switches back to 50ms immediately.
+    sched.advance(const Duration(milliseconds: 2000));
+    final req = t.request('state', {});
+    await Future<void>.delayed(Duration.zero);
+    b.push({'type': 'reply', 'id': b.sentCmds.last['id'], 'data': {'ok': true}});
+    sched.advance(const Duration(milliseconds: 55));
+    await Future<void>.delayed(Duration.zero);
+    expect((await req).ok, isTrue);
   });
 }

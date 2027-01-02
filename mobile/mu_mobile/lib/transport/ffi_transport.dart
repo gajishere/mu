@@ -38,8 +38,13 @@ abstract interface class MuBytesBinding {
   Uint8List? pollBytes();
 }
 
+/// Optional [MuBinding] capability: cumulative UDP-level bytes sent + received in this process.
+abstract interface class MuTrafficBinding {
+  int bytesUsed();
+}
+
 /// [MuBinding] over the real `dart:ffi` client (its own poll loop is not used).
-class MuRemoteBinding implements MuBinding, MuConnectDiagnostics, MuBytesBinding {
+class MuRemoteBinding implements MuBinding, MuConnectDiagnostics, MuBytesBinding, MuTrafficBinding {
   MuRemoteBinding(this.client);
   final MuRemoteClient client;
 
@@ -68,6 +73,9 @@ class MuRemoteBinding implements MuBinding, MuConnectDiagnostics, MuBytesBinding
   Uint8List? pollBytes() => client.pollBytes();
 
   @override
+  int bytesUsed() => client.bytesUsed();
+
+  @override
   void disconnect() => client.disconnect();
 }
 
@@ -78,22 +86,27 @@ typedef BigBytesDecoder = Future<Object?> Function(Uint8List raw);
 
 /// Transport over the Rust FFI: own poll loop, replies correlated by id, large lines decoded
 /// off the UI isolate (order preserved), events of older connections ignored.
-class FfiTransport implements MuTransport, ConnectDiagnostics {
+class FfiTransport implements MuTransport, ConnectDiagnostics, TrafficStatsProvider {
   FfiTransport(
     this._binding, {
     MuScheduler scheduler = const SystemScheduler(),
     this.pollInterval = const Duration(milliseconds: 50),
+    this.idlePollInterval = const Duration(milliseconds: 150),
+    this.idleAfter = const Duration(seconds: 2),
     this.isolateThreshold = 64 * 1024,
     this.maxEventsPerTick = 32,
     BigJsonDecoder? bigDecoder,
     BigBytesDecoder? bigBytesDecoder,
   })  : _scheduler = scheduler,
+        _lastActivity = scheduler.now(),
         _bigDecoder = bigDecoder ?? _isolateDecode,
         _bigBytesDecoder = bigBytesDecoder ?? _isolateDecodeBytes;
 
   final MuBinding _binding;
   final MuScheduler _scheduler;
   final Duration pollInterval;
+  final Duration idlePollInterval;
+  final Duration idleAfter;
   final int isolateThreshold;
   final int maxEventsPerTick;
   final BigJsonDecoder _bigDecoder;
@@ -104,15 +117,32 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
   @override
   ConnectFailure? get lastConnectFailure => _lastFailure;
 
+  @override
+  int bytesUsed() {
+    final b = _binding;
+    return b is MuTrafficBinding ? (b as MuTrafficBinding).bytesUsed() : 0;
+  }
+
   final StreamController<TransportEvent> _events = StreamController<TransportEvent>.broadcast();
   final Map<String, Completer<Reply>> _pending = {};
   Timer? _pollTimer;
+  Duration? _currentPollInterval;
+  DateTime _lastActivity;
   bool _ticking = false;
   bool _disposed = false;
   int _seq = 1;
 
   /// Bumped on connect/disconnect: work started under an older generation is discarded.
   int _gen = 0;
+
+  /// Previously decoded `active_session.entries` Maps for `_same` reconstruction on this connection.
+  String _lastEntriesSessionId = '';
+  List<Map<String, dynamic>> _lastEntries = const [];
+
+  void _resetEntryCache() {
+    _lastEntriesSessionId = '';
+    _lastEntries = const [];
+  }
 
   static Future<Object?> _isolateDecode(String raw) => Isolate.run(() => jsonDecode(raw));
 
@@ -128,6 +158,7 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
   @override
   Future<String?> connect(ConnectParams params) async {
     _gen++;
+    _resetEntryCache();
     _failPending('disconnected');
     _lastFailure = null;
     final err = _binding.connect(params);
@@ -136,13 +167,16 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
       _lastFailure = (b is MuConnectDiagnostics ? (b as MuConnectDiagnostics).lastConnectFailure : null) ??
           ConnectFailure(kind: 'network', error: err);
     }
-    _startPolling();
+    _lastActivity = _scheduler.now();
+    _setPollInterval(_hidden ? hiddenPollInterval : pollInterval);
     return err;
   }
 
-  void _startPolling() {
+  void _setPollInterval(Duration d) {
+    if (_pollTimer != null && _currentPollInterval == d) return;
     _pollTimer?.cancel();
-    _pollTimer = _scheduler.periodic(_hidden ? hiddenPollInterval : pollInterval, () => unawaited(pump()));
+    _currentPollInterval = d;
+    _pollTimer = _scheduler.periodic(d, _pollTick);
   }
 
   /// With the app off screen once a second is enough for alerts, and saves battery with "Stay connected" on. The
@@ -154,45 +188,140 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
     if (_hidden == v) return;
     _hidden = v;
     if (_pollTimer == null) return;
-    _startPolling();
-    if (!v) unawaited(pump());
+    if (v) {
+      _setPollInterval(hiddenPollInterval);
+    } else {
+      _lastActivity = _scheduler.now();
+      _setPollInterval(pollInterval);
+      _pollTick();
+    }
   }
 
-  /// One poll pass (called by the timer; public so tests can drive it deterministically).
-  Future<void> pump() async {
+  /// Synchronous timer callback: allocates nothing when the native queue is empty.
+  void _pollTick() {
     if (_ticking || _disposed) return;
+    final first = _pollOne();
+    if (first == null) {
+      if (!_hidden &&
+          _currentPollInterval != idlePollInterval &&
+          _scheduler.now().difference(_lastActivity) >= idleAfter) {
+        _setPollInterval(idlePollInterval);
+      }
+      return;
+    }
+    _lastActivity = _scheduler.now();
+    if (!_hidden && _currentPollInterval != pollInterval) {
+      _setPollInterval(pollInterval);
+    }
+    final pending = _drainFrom(first);
+    if (pending != null) unawaited(pending);
+  }
+
+  Object? _pollOne() {
+    final b = _binding;
+    return b is MuBytesBinding ? (b as MuBytesBinding).pollBytes() : b.pollRaw();
+  }
+
+  bool _isBig(Object raw) => raw is Uint8List ? raw.length > isolateThreshold : (raw as String).length > isolateThreshold;
+
+  Object? _decodeSync(Object raw) =>
+      raw is Uint8List ? jsonDecode(utf8.decode(raw)) : jsonDecode(raw as String);
+
+  Future<Object?> _decodeAsync(Object raw) =>
+      raw is Uint8List ? _bigBytesDecoder(raw) : _bigDecoder(raw as String);
+
+  /// Drains up to [maxEventsPerTick] starting from [first]. Stays completely synchronous when all
+  /// events are below [isolateThreshold]; returns a Future only if an off-isolate decode is needed.
+  Future<void>? _drainFrom(Object first) {
     _ticking = true;
     final gen = _gen;
-    try {
-      for (var i = 0; i < maxEventsPerTick; i++) {
-        if (gen != _gen) break;
-        Object? decoded;
-        final b = _binding;
-        if (b is MuBytesBinding) {
-          final bytes = (b as MuBytesBinding).pollBytes();
-          if (bytes == null) break;
-          try {
-            decoded = bytes.length > isolateThreshold
-                ? await _bigBytesDecoder(bytes)
-                : jsonDecode(utf8.decode(bytes));
-          } catch (_) {
-            continue; // malformed frame
-          }
-        } else {
-          final raw = b.pollRaw();
-          if (raw == null) break;
-          try {
-            decoded = raw.length > isolateThreshold ? await _bigDecoder(raw) : jsonDecode(raw);
-          } catch (_) {
-            continue; // malformed frame
-          }
+    Object? cur = first;
+    for (var i = 0; i < maxEventsPerTick; i++) {
+      if (gen != _gen || cur == null) break;
+      if (_isBig(cur)) {
+        return _drainAsyncContinuation(cur, i, gen);
+      }
+      try {
+        final decoded = _decodeSync(cur);
+        if (gen == _gen && decoded is Map) _handle(asMap(decoded));
+      } catch (_) {
+        if (gen == _gen && _rawLooksLikeSnapshot(cur)) {
+          _loseConnection(code: 'decode_failed', error: 'Failed to decode snapshot');
         }
-        if (gen != _gen) break; // disconnected/reconnected while decoding
-        if (decoded is Map) _handle(asMap(decoded));
+      }
+      if (i + 1 >= maxEventsPerTick || gen != _gen) break;
+      cur = _pollOne();
+    }
+    _ticking = false;
+    return null;
+  }
+
+  Future<void> _drainAsyncContinuation(Object bigFirst, int startIdx, int gen) async {
+    try {
+      Object? cur = bigFirst;
+      for (var i = startIdx; i < maxEventsPerTick; i++) {
+        if (gen != _gen || cur == null) break;
+        final big = _isBig(cur);
+        Object? decoded;
+        var failed = false;
+        try {
+          decoded = big ? await _decodeAsync(cur) : _decodeSync(cur);
+        } catch (_) {
+          failed = true;
+        }
+        if (gen != _gen) break;
+        if (failed) {
+          if (big || _rawLooksLikeSnapshot(cur)) {
+            _loseConnection(code: 'decode_failed', error: 'Failed to decode snapshot');
+          }
+        } else if (decoded is Map) {
+          _handle(asMap(decoded));
+        } else if (big) {
+          _loseConnection(code: 'decode_failed', error: 'Failed to decode snapshot');
+        }
+        if (i + 1 >= maxEventsPerTick || gen != _gen) break;
+        cur = _pollOne();
       }
     } finally {
       _ticking = false;
     }
+  }
+
+  bool _rawLooksLikeSnapshot(Object raw) {
+    final s = raw is Uint8List ? utf8.decode(raw, allowMalformed: true) : raw as String;
+    return s.contains('"snapshot"');
+  }
+
+  /// Drops the current connection and reports a retryable network disconnect so the controller
+  /// reconnects and resets both sides' snapshot diff state.
+  void _loseConnection({required String code, required String error}) {
+    _gen++;
+    _resetEntryCache();
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    _currentPollInterval = null;
+    _binding.disconnect();
+    _failPending('disconnected');
+    _emit(StatusEvent(
+      state: 'disconnected',
+      kind: 'network',
+      code: code,
+      error: error,
+      retryable: true,
+      reason: 'network',
+    ));
+  }
+
+  /// One poll pass (public so tests can drive it deterministically).
+  Future<void> pump() {
+    if (_ticking || _disposed) return Future<void>.value();
+    final first = _pollOne();
+    if (first == null) return Future<void>.value();
+    _lastActivity = _scheduler.now();
+    if (!_hidden && _pollTimer != null && _currentPollInterval != pollInterval) {
+      _setPollInterval(pollInterval);
+    }
+    return _drainFrom(first) ?? Future<void>.value();
   }
 
   void _handle(Map<String, dynamic> ev) {
@@ -213,13 +342,24 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
           retryable: asBool(ev['retryable'], true),
           reason: asStr(ev['reason']),
         );
-        if (ev2.isTerminal) _failPending('disconnected');
+        if (ev2.isTerminal) {
+          _resetEntryCache();
+          _failPending('disconnected');
+        }
         _emit(ev2);
       case 'welcome':
+        _resetEntryCache();
         _emit(WelcomeEvent(host: asStr(ev['host']), caps: Caps.parse(ev)));
       case 'snapshot':
         final d = ev['data'];
-        if (d is Map) _emit(SnapshotEvent(asMap(d)));
+        if (d is Map) {
+          final data = asMap(d);
+          if (!_reconstructEntries(data)) {
+            _loseConnection(code: 'snapshot_desync', error: 'Snapshot cache out of sync');
+            return;
+          }
+          _emit(SnapshotEvent(data));
+        }
       case 'error':
         _emit(ErrorEvent(
           kind: asStr(ev['kind']),
@@ -232,6 +372,48 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
     }
   }
 
+  /// Replaces `{"_same": index}` entries in `data.active_session.entries` with the previously
+  /// decoded Map instance from [_lastEntries]. Returns false if an index is missing.
+  bool _reconstructEntries(Map<String, dynamic> data) {
+    final activeRaw = data['active_session'];
+    if (activeRaw is! Map) {
+      _resetEntryCache();
+      return true;
+    }
+    final active = asMap(activeRaw);
+    if (!identical(active, activeRaw)) data['active_session'] = active;
+    final sid = asStr(active['id'], asStr(data['active_session_id']));
+    if (sid != _lastEntriesSessionId) {
+      _lastEntriesSessionId = sid;
+      _lastEntries = const [];
+    }
+    final rawEntries = active['entries'];
+    if (rawEntries is! List) return true;
+    final rebuilt = <dynamic>[];
+    final nextCache = <Map<String, dynamic>>[];
+    for (final item in rawEntries) {
+      if (item is Map && item.length == 1 && item.containsKey('_same')) {
+        final idx = item['_same'];
+        if (idx is int && idx >= 0 && idx < _lastEntries.length) {
+          final prevMap = _lastEntries[idx];
+          rebuilt.add(prevMap);
+          nextCache.add(prevMap);
+        } else {
+          return false;
+        }
+      } else if (item is Map) {
+        final m = asMap(item);
+        rebuilt.add(m);
+        nextCache.add(m);
+      } else {
+        rebuilt.add(item);
+      }
+    }
+    active['entries'] = rebuilt;
+    _lastEntries = nextCache;
+    return true;
+  }
+
   void _emit(TransportEvent e) {
     if (!_events.isClosed) _events.add(e);
   }
@@ -239,6 +421,10 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
   @override
   Future<Reply> request(String action, Map<String, dynamic> params,
       {Duration timeout = const Duration(seconds: 20)}) async {
+    _lastActivity = _scheduler.now();
+    if (!_hidden && _pollTimer != null && _currentPollInterval != pollInterval) {
+      _setPollInterval(pollInterval);
+    }
     final id = 't-${_seq++}';
     final comp = Completer<Reply>();
     _pending[id] = comp;
@@ -294,8 +480,10 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
   @override
   Future<void> disconnect() async {
     _gen++;
+    _resetEntryCache();
     _pollTimer?.cancel();
     _pollTimer = null;
+    _currentPollInterval = null;
     _binding.disconnect();
     _failPending('disconnected');
   }
@@ -304,8 +492,10 @@ class FfiTransport implements MuTransport, ConnectDiagnostics {
   void dispose() {
     _disposed = true;
     _gen++;
+    _resetEntryCache();
     _pollTimer?.cancel();
     _pollTimer = null;
+    _currentPollInterval = null;
     _binding.disconnect();
     _failPending('disconnected');
     _events.close();

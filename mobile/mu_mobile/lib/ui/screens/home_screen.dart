@@ -1,3 +1,4 @@
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 
 import '../../protocol/protocol.dart';
@@ -76,6 +77,9 @@ class _HomeScreenState extends State<HomeScreen> {
       if (_focus.hasFocus && !_searching) setState(() => _searching = true);
     });
   late final MuCore _core = CoreScope.of(context);
+  final ScrollController _scroll = ScrollController();
+  final Map<String, double> _rowY = {};
+  Set<String>? _knownRows;
   bool _searching = false, _showArchived = false;
   Set<String> _seen = {};
 
@@ -96,6 +100,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _core.openRequests.removeListener(_onTapped);
     _core.store.needsYou.removeListener(_onNeedsYou);
+    _scroll.dispose();
     _query.dispose();
     _fits.dispose();
     _focus.dispose();
@@ -188,23 +193,49 @@ class _HomeScreenState extends State<HomeScreen> {
               const ConnectionBanner(),
               const BypassStrip(),
               Expanded(
-                child: RefreshIndicator(
-                  color: MuColors.ink1,
-                  backgroundColor: MuColors.bg2,
-                  onRefresh: () async {
-                    final r = await store.refresh();
-                    if (!r.ok && context.mounted) showMuSnack(context, humanError(r), error: true);
-                  },
-                  child: NotificationListener<ScrollMetricsNotification>(
-                    onNotification: (n) {
-                      if (n.depth == 0) _fits.value = n.metrics.maxScrollExtent <= 0;
-                      return false;
-                    },
-                    child: ListenableBuilder(
-                      listenable: Listenable.merge([store.sessions, store.needsYou, store.caps]),
-                      builder: (context, _) => _list(context, store),
+                child: Stack(
+                  children: [
+                    RefreshIndicator(
+                      color: MuColors.ink1,
+                      backgroundColor: MuColors.bg2,
+                      onRefresh: () async {
+                        final r = await store.refresh();
+                        if (!r.ok && context.mounted) showMuSnack(context, humanError(r), error: true);
+                      },
+                      child: NotificationListener<ScrollMetricsNotification>(
+                        onNotification: (n) {
+                          if (n.depth == 0) _fits.value = n.metrics.maxScrollExtent <= 0;
+                          return false;
+                        },
+                        child: ListenableBuilder(
+                          listenable: Listenable.merge([store.sessions, store.needsYou, store.caps]),
+                          builder: (context, _) => _list(context, store),
+                        ),
+                      ),
                     ),
-                  ),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 80 + MediaQuery.viewPaddingOf(context).bottom,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.topCenter,
+                              stops: const [0, 0.5, 1],
+                              colors: [
+                                MuColors.bg0,
+                                MuColors.bg0.withValues(alpha: 0.85),
+                                MuColors.bg0.withValues(alpha: 0),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -279,11 +310,30 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _list(BuildContext context, SessionStore store) {
     final all = store.sessions.value;
     final query = _query.text;
-    final pad = EdgeInsets.fromLTRB(0, MuSpace.x2, 0, 88 + MediaQuery.viewPaddingOf(context).bottom);
+    final pad = EdgeInsets.fromLTRB(0, MuSpace.x2, 0, 96 + MediaQuery.viewPaddingOf(context).bottom);
     final titles = {for (final s in all) s.id: s.title};
     // [from]: say which session started it, where that one is not right above.
-    Widget row(SessionSummary s, {bool child = false, bool last = true, bool from = true, bool sayRunning = true}) =>
-        _SessionRow(key: ValueKey('row-${s.id}'), s: s, child: child, last: last, sayRunning: sayRunning, from: !child && from ? titles[s.parentId] ?? '' : '');
+    final prevKnown = _knownRows;
+    final nextKnown = <String>{
+      for (final s in all) 'row-${s.id}',
+      for (final n in store.needsYou.value) 'needs-${n.sessionId}',
+    };
+    _knownRows = nextKnown;
+    bool isFresh(String id) => prevKnown != null && !prevKnown.contains(id);
+
+    Widget wrapRow(String id, Widget child) => HomeRowMove(
+          key: ValueKey(id),
+          id: id,
+          positions: _rowY,
+          scroll: _scroll,
+          fresh: isFresh(id),
+          child: child,
+        );
+
+    Widget row(SessionSummary s, {bool child = false, bool last = true, bool from = true, bool sayRunning = true}) => wrapRow(
+          'row-${s.id}',
+          _SessionRow(s: s, child: child, last: last, sayRunning: sayRunning, from: !child && from ? titles[s.parentId] ?? '' : ''),
+        );
 
     if (query.trim().isNotEmpty) {
       final hits = visibleSessions(all, query: query, showArchived: true);
@@ -357,7 +407,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _StayOffer.new,
       () => Padding(padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3), child: PaceStrip(onTap: () => LimitsScreen.open(context))),
       if (cards.isNotEmpty || waiting.isNotEmpty) () => _Section('Needs you', count: cards.length + waiting.length),
-      for (final n in cards) () => _NeedsYouCard(key: ValueKey('needs-${n.sessionId}'), item: n, armKey: armKey),
+      for (final n in cards) () => wrapRow('needs-${n.sessionId}', _NeedsYouCard(item: n, armKey: armKey)),
       for (final s in waiting) () => row(s),
       if (running.isNotEmpty) () => const _Section('Running'),
       for (final s in running) () => row(s, sayRunning: false),
@@ -393,7 +443,7 @@ class _HomeScreenState extends State<HomeScreen> {
           for (final s in archived) () => MuEnter(key: ValueKey('archived-${s.id}'), animate: true, child: row(s)),
       ],
     ];
-    return ListView.builder(padding: pad, itemCount: rows.length, itemBuilder: (_, i) => rows[i]());
+    return ListView.builder(controller: _scroll, padding: pad, itemCount: rows.length, itemBuilder: (_, i) => rows[i]());
   }
 }
 
@@ -493,7 +543,7 @@ class _Section extends StatelessWidget {
 
 /// An approval (answered here) or a question (answered in its session, where there is room for it).
 class _NeedsYouCard extends StatelessWidget {
-  const _NeedsYouCard({super.key, required this.item, required this.armKey});
+  const _NeedsYouCard({required this.item, required this.armKey});
   final NeedsYou item;
   final String armKey;
 
@@ -536,7 +586,7 @@ class _NeedsYouCard extends StatelessWidget {
 /// Tap opens the session, long press shows rename / pin / archive (also in the session's own menu). One that runs or
 /// waits stands on its own plate; the quiet ones are a plain list.
 class _SessionRow extends StatelessWidget {
-  const _SessionRow({super.key, required this.s, this.child = false, this.last = true, this.from = '', this.sayRunning = true});
+  const _SessionRow({required this.s, this.child = false, this.last = true, this.from = '', this.sayRunning = true});
   final SessionSummary s;
 
   /// Started from the session above it; [last] of them.
@@ -560,7 +610,7 @@ class _SessionRow extends StatelessWidget {
     final where = [if (place.isNotEmpty) place, if (from.isNotEmpty) 'from $from'].join('  ·  ');
     final age = at == null || s.running ? '' : fmtAgo(muNow().difference(at));
     final row = Padding(
-      padding: EdgeInsets.fromLTRB(child ? MuSpace.x4 + 30 : (live ? MuSpace.x3 : MuSpace.x4), MuSpace.x3, live ? MuSpace.x3 : MuSpace.x4, MuSpace.x3),
+      padding: EdgeInsets.fromLTRB(child ? MuSpace.x6 + 30 : (live ? MuSpace.x3 : MuSpace.x6), MuSpace.x3, live ? MuSpace.x3 : MuSpace.x6, MuSpace.x3),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -620,8 +670,94 @@ class _SessionRow extends StatelessWidget {
               child: DecoratedBox(decoration: muSurface(MuLevel.raised), child: row),
             )
           : child
-              ? BranchLine(last: last, child: row)
+              ? BranchLine(last: last, x: MuSpace.x6 + 10, child: row)
               : row,
+    );
+  }
+}
+
+/// Smoothly moves a home-list row to its new place with [kSoftSpring] whenever rows appear, disappear,
+/// or reorder, instead of jumping. Scrolls do not trigger movement because position is measured in content space.
+@visibleForTesting
+class HomeRowMove extends StatefulWidget {
+  const HomeRowMove({
+    super.key,
+    required this.id,
+    required this.positions,
+    required this.scroll,
+    required this.fresh,
+    required this.child,
+  });
+
+  final String id;
+  final Map<String, double> positions;
+  final ScrollController scroll;
+  final bool fresh;
+  final Widget child;
+
+  @override
+  State<HomeRowMove> createState() => _HomeRowMoveState();
+}
+
+class _HomeRowMoveState extends State<HomeRowMove> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController.unbounded(vsync: this, value: 0);
+  bool _checkQueued = false;
+
+  double? _contentY() {
+    final ro = context.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
+    final offset = widget.scroll.hasClients ? widget.scroll.offset : 0.0;
+    return ro.localToGlobal(Offset.zero).dy + offset;
+  }
+
+  void _scheduleCheck({required bool animate}) {
+    if (_checkQueued) return;
+    _checkQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkQueued = false;
+      if (!mounted) return;
+      final now = _contentY();
+      if (now == null) return;
+      final prev = widget.positions[widget.id];
+      widget.positions[widget.id] = now;
+      if (!animate || prev == null) return;
+      if (MediaQuery.maybeDisableAnimationsOf(context) == true) return;
+      final delta = prev - now;
+      if (delta.abs() > 2 && delta.abs() < 600) {
+        final start = _c.value + delta;
+        _c.animateWith(SpringSimulation(kSoftSpring, start, 0, 0, snapToEnd: true));
+      }
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleCheck(animate: false);
+  }
+
+  @override
+  void didUpdateWidget(HomeRowMove old) {
+    super.didUpdateWidget(old);
+    _scheduleCheck(animate: true);
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MuEnter(
+      animate: widget.fresh,
+      spring: true,
+      child: AnimatedBuilder(
+        animation: _c,
+        child: widget.child,
+        builder: (_, child) => Transform.translate(offset: Offset(0, _c.value), child: child),
+      ),
     );
   }
 }

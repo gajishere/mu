@@ -257,16 +257,56 @@ covers a run that was interrupted (mu closed or crashed) as well as one the user
   -> `not_local` (the desktop never fetches one; the phone may open it itself). At most 1600 px on the long side,
   JPEG (PNG when it has transparency); animations give their first frame.
 
+## Stream compression and quiet mode (proto 2, additive)
+- **Compression (`zstd`):** `mu_remote_ffi` adds `"zstd"` to `client.caps` in `hello`. When present, the desktop's
+  `welcome` includes `"enc": "zstd"`, and every byte AFTER the `welcome\n` line on the desktop->phone stream is one
+  continuous zstd stream (level 3, `windowLog` 22, long-distance matching on, flushed after each newline-delimited
+  JSON line). Without `"zstd"` in `hello`, `welcome` omits `"enc"` and the stream stays plain text. The
+  phone->desktop stream stays plain text. The phone limits the accepted zstd window to `2^23` and enforces
+  `MAX_IN_LINE` on the decompressed line length.
+- **Quiet mode (`watch`):** Desktop cap `"watch"`, default on. Command `watch{on: bool}` is handled per connection
+  in `src/remote.rs` (never sent to the UI thread) and replies `{ok:true,on}`. When off, that phone receives a
+  snapshot immediately only when something needs attention (`attention.seq`, a pending approval/question/`needs_you`,
+  or a run starting/ending) or 30 s after the last snapshot if a newer one exists; other changes wait (newest only).
+  Signs of life are sent every 15 s while quiet (5 s otherwise); the phone library raises `STALE_AFTER` to 50 s
+  while quiet. `watch{on:true}` sends the newest waiting snapshot at once.
+
+## Adding/removing helper stages and provider-agnostic usage (proto 2, additive)
+- **Helper stages (`stages`):** Desktop cap `"stages"`. `add_stage` and `remove_stage` are guarded commands
+  (`session_id` guard, or `target:true`); `stage_roles` is read-only.
+  - `stage_roles{}` -> `{ok, roles:[{id, name, category, about}]}`: desktop's non-lead role presets grouped in
+    display order (`id` stable text, `about` a short plain sentence).
+  - `add_stage{role, model_id, effort}` -> `{ok, stage, model, effort}`: appends a helper built from the preset
+    with the desktop's default sandbox/ultracode and the requested model and effort (the phone can never set
+    sandbox, trigger, bypass or brief). Errors: `run_active`, `not_in_chat`, `too_many_stages` (limit 12),
+    `unknown_role`, `mu_agent_lead_only`, `unknown_model`, `unknown_effort`.
+  - `remove_stage{stage, role}` -> `{ok}`: removes a helper stage (never stage 0); `role` must match the stage's
+    current role. Errors: `run_active`, `stage_not_found`, `stage_changed`.
+- **Provider-agnostic usage (`quotas.list`) and `models` provider names:**
+  - Snapshot `quotas` adds `list: [{id, name, provider, plan, note, windows:[{label, used_pct, reset}]}]` in the
+    desktop's display order (same visibility rules as the desktop usage card: Grok only with a meter, OpenCode
+    only while a window is unexpired, Gemini on Ultra gets its `note` instead of windows). `label` is ready to
+    show (`"5-hour"`, `"Weekly"`, `"Monthly"`), and `reset` is always the LAST key of its window object so
+    `split_countdowns` ignores countdown-only ticks. Old `claude`/`codex`/`gemini`/`grok` fields stay unchanged.
+  - `models{}` adds `provider_name` per model so the phone can group models from any provider by title without
+    an app update.
+
 ## FFI events (mobile/mu_remote_ffi)
 Every event JSON carries `conn: u64` (connection attempt id, increments per connect call). Event queue: bounded by
 bytes; consecutive snapshots coalesce (only the newest snapshot is kept), `welcome`/`status`/`error`/`reply`
 events are never evicted by snapshots.
+- **Internal `_same` entry compaction (phone-only, never on the wire):** When `mu_remote_poll_event` hands out a
+  snapshot, `mu_remote_ffi` compares each raw element of `data.active_session.entries` against the previously
+  handed-out snapshot on the same connection and replaces identical elements with `{"_same": <index>}` (reset on
+  new connection or active session change). `FfiTransport` substitutes the previously decoded Map instance back in
+  place before emitting `SnapshotEvent` (if an index is unavailable, it drops the snapshot and requests `state`).
 
-## FFI surface (mobile/mu_remote_ffi, ABI 2)
+## FFI surface (mobile/mu_remote_ffi, ABI 3)
 All `*mut c_char` results are Rust-allocated: free with `mu_remote_free_string`. Inputs are borrowed (caller frees;
 Dart: `toNativeUtf8()` + `malloc.free`). Invalid UTF-8 -> error code `invalid_utf8`; panics are caught.
 ```
-u32   mu_remote_abi_version()                                    // 2
+u32   mu_remote_abi_version()                                    // 3
+u64   mu_remote_bytes_used()                                     // cumulative UDP-level rx + tx bytes in this process
 char* mu_remote_connect_v2(ticket, device_name, key_dir, app_version, caps_json) // ALWAYS returns JSON:
         {"ok":true,"conn":N}  |  {"ok":false,"conn":N,"kind":K,"code":C,"error":"msg"}   (also queued as status error)
 char* mu_remote_connect(ticket, device_name, key_dir)            // legacy: NULL ok, else message

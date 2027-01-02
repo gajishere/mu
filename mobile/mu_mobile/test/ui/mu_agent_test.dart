@@ -2,8 +2,12 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mu_mobile/protocol/protocol.dart';
+import 'package:mu_mobile/ui/markdown/markdown_view.dart';
 import 'package:mu_mobile/ui/material.dart';
 import 'package:mu_mobile/ui/screens/models_screen.dart';
+import 'package:mu_mobile/ui/theme.dart';
+import 'package:mu_mobile/ui/widgets/entry_rows.dart';
+import 'package:mu_mobile/ui/widgets/live_clock.dart';
 import 'package:mu_mobile/ui/widgets/model_logos.dart';
 import 'package:mu_mobile/ui/widgets/provider_mark.dart';
 
@@ -166,6 +170,149 @@ void main() {
     await _openStage(t, rig, '^Lead: mu Agent', mu: true);
     expect(find.textContaining('Bigger work: '), findsOneWidget);
     expect(find.bySemanticsLabel('mu Agent, selected'), findsOneWidget);
+    expectNoException(t);
+    await rig.shutdown(t);
+  });
+
+  testWidgets('mu Agent own turns draw the mu mark in the header and while streaming, while normal local turns keep their maker mark', (t) async {
+    Future<void> pumpEntry(TurnEntry entry) async {
+      await t.pumpWidget(MaterialApp(
+        theme: buildMuTheme(),
+        home: Scaffold(body: EntryRow(entry, key: ValueKey(entry.id))),
+      ));
+      await settle(t);
+    }
+
+    List<String> marks() => [
+          for (final m in t.widgetList<ProviderMark>(find.byType(ProviderMark))) markOf(m.provider, m.model, m.name),
+        ];
+
+    // 1. mu Agent turn streaming before any text arrives: header + standalone StreamCaret both draw `mu`.
+    await pumpEntry(const TurnEntry(
+      id: 'mu-agent-1',
+      role: 'mu Agent',
+      provider: 'local',
+      model: 'Nemotron 3.5 Bolt',
+      effort: 'Low',
+      streaming: true,
+    ));
+    expect(find.text('mu Agent'), findsOneWidget);
+    expect(find.text('Nemotron 3.5 Bolt  ·  Low'), findsOneWidget);
+    expect(find.byType(StreamCaret), findsOneWidget);
+    expect(t.widget<StreamCaret>(find.byType(StreamCaret)).provider, 'mu');
+    expect(marks(), ['mu', 'mu']);
+
+    // 2. mu Agent turn streaming with text: header + MarkdownView's StreamCaret both draw `mu`.
+    await pumpEntry(const TurnEntry(
+      id: 'mu-agent-1',
+      role: 'mu Agent',
+      provider: 'local',
+      model: 'Nemotron 3.5 Bolt',
+      effort: 'Low',
+      body: 'All quiet.',
+      streaming: true,
+    ));
+    expect(find.byType(MarkdownView), findsOneWidget);
+    expect(t.widget<MarkdownView>(find.byType(MarkdownView)).provider, 'mu');
+    expect(find.byType(StreamCaret), findsOneWidget);
+    expect(marks(), ['mu', 'mu']);
+
+    // 3. Normal local turn still draws its maker's mark (Nvidia for Nemotron) in header and while streaming.
+    await pumpEntry(const TurnEntry(
+      id: 'turn-1',
+      role: 'Lead',
+      provider: 'local',
+      model: 'Nemotron 3.5 Bolt',
+      effort: 'Low',
+      body: 'Working on it.',
+      streaming: true,
+    ));
+    expect(t.widget<MarkdownView>(find.byType(MarkdownView)).provider, 'local');
+    expect(marks(), ['local:nvidia', 'local:nvidia']);
+
+    expectNoException(t);
+  });
+
+  testWidgets('mu Agent hides effort on the row and in the sheet, and preserves existing effort on save', (t) async {
+    final rig = Rig();
+    rig.fake.responder = (a, p) => switch (a) {
+          'models' => _catalog(),
+          'set_stage_model' => const Reply(ok: true, data: {'ok': true}),
+          _ => null,
+        };
+    await pumpApp(t, rig);
+    final snap = _snapshot(mu: true);
+    ((snap['active_session']['nodes'] as List).first as Map)['effort'] = 'High';
+    await rig.connect(t, snap);
+    unawaited(ModelsScreen.open(t.element(find.byType(TabBar))));
+    await settle(t);
+
+    // Lead row (mu Agent) hides effort visually and in semantics; worker row still has effort.
+    final leadRow = find.bySemanticsLabel(RegExp('^Lead: mu Agent'));
+    expect(leadRow, findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('^Lead: mu Agent.*effort', caseSensitive: false)), findsNothing);
+    expect(find.descendant(of: leadRow, matching: find.text('High')), findsNothing);
+    expect(find.bySemanticsLabel(RegExp('^Worker: .*effort')), findsOneWidget);
+
+    // Opening mu Agent sheet uses title 'Model', omits effort from 'now ...', and hides Effort section.
+    await t.tap(leadRow);
+    await settle(t);
+    expect(find.text('Model'), findsOneWidget);
+    expect(find.text('Model and effort'), findsNothing);
+    expect(find.text('Lead  ·  now mu Agent'), findsOneWidget);
+    expect(find.text('Effort'), findsNothing);
+
+    // Picking another model reveals Effort and title 'Model and effort'; user picks Low.
+    await t.tap(find.text('Claude Haiku 5.5'));
+    await settle(t);
+    expect(find.text('Model and effort'), findsOneWidget);
+    expect(find.text('Effort'), findsOneWidget);
+    await t.tap(find.bySemanticsLabel('Effort Low'));
+    await settle(t);
+    expect(find.bySemanticsLabel('Effort Low, selected'), findsOneWidget);
+
+    // Switching back to mu Agent hides Effort again and restores title 'Model'.
+    await t.tap(find.bySemanticsLabel('mu Agent'));
+    await settle(t);
+    expect(find.text('Model'), findsOneWidget);
+    expect(find.text('Effort'), findsNothing);
+
+    // Choosing another model again shows Effort with the user's previously picked value ('Low').
+    await t.tap(find.text('Claude Haiku 5.5'));
+    await settle(t);
+    expect(find.bySemanticsLabel('Effort Low, selected'), findsOneWidget);
+
+    // Switching back to mu Agent and saving sends the stage's existing effort ('high'), not 'low'.
+    await t.tap(find.bySemanticsLabel('mu Agent'));
+    await settle(t);
+    await t.tap(find.text('Save'));
+    await settle(t);
+    final sent = rig.fake.sentOf('set_stage_model').single.params;
+    expect((sent['stage'], sent['model_id'], sent['effort']), (0, 'mu-agent', 'high'));
+    expectNoException(t);
+    await rig.shutdown(t);
+  });
+
+  testWidgets('saving mu Agent with empty existing effort sends medium', (t) async {
+    final rig = Rig();
+    rig.fake.responder = (a, p) => switch (a) {
+          'models' => _catalog(),
+          'set_stage_model' => const Reply(ok: true, data: {'ok': true}),
+          _ => null,
+        };
+    await pumpApp(t, rig);
+    final snap = _snapshot(mu: true);
+    ((snap['active_session']['nodes'] as List).first as Map)['effort'] = '';
+    await rig.connect(t, snap);
+    unawaited(ModelsScreen.open(t.element(find.byType(TabBar))));
+    await settle(t);
+
+    await t.tap(find.bySemanticsLabel(RegExp('^Lead: mu Agent')));
+    await settle(t);
+    await t.tap(find.text('Save'));
+    await settle(t);
+    final sent = rig.fake.sentOf('set_stage_model').single.params;
+    expect((sent['stage'], sent['model_id'], sent['effort']), (0, 'mu-agent', 'medium'));
     expectNoException(t);
     await rig.shutdown(t);
   });

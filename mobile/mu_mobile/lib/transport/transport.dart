@@ -53,6 +53,11 @@ abstract interface class ConnectDiagnostics {
   ConnectFailure? get lastConnectFailure;
 }
 
+/// Optional capability of a [MuTransport]: cumulative UDP-level bytes sent + received in this process.
+abstract interface class TrafficStatsProvider {
+  int bytesUsed();
+}
+
 /// What the phone advertises in its hello (`client.caps`).
 const List<String> kClientCaps = [
   'ctx',

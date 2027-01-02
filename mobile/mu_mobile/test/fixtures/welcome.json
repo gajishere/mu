@@ -23,7 +23,9 @@
     "tasks",
     "tool_details",
     "media",
-    "check"
+    "check",
+    "watch",
+    "stages"
   ],
   "host": "Studio-PC",
   "peer_id": "7f1c2d3e4a5b6c7d",

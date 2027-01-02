@@ -296,12 +296,208 @@ def patch_gradle() -> None:
         die("neither android/app/build.gradle.kts nor build.gradle exists")
 
 
+MAIN_ACTIVITY_KT = """package __PACKAGE__
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.view.Display
+import io.flutter.embedding.android.FlutterActivity
+
+class MainActivity : FlutterActivity() {
+    private var displayManager: DisplayManager? = null
+    private var displayListenerRegistered = false
+    private var powerSaveReceiverRegistered = false
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == currentDisplayId()) {
+                updateDisplayRefreshRate()
+            }
+        }
+    }
+
+    private val powerSaveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == PowerManager.ACTION_POWER_SAVE_MODE_CHANGED) {
+                updateDisplayRefreshRate()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        updateDisplayRefreshRate()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        registerDisplayListeners()
+        updateDisplayRefreshRate()
+    }
+
+    override fun onPause() {
+        unregisterDisplayListeners()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        unregisterDisplayListeners()
+        super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateDisplayRefreshRate()
+    }
+
+    private fun currentDisplay(): Display? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.let { return it }
+        }
+        @Suppress("DEPRECATION")
+        return windowManager?.defaultDisplay
+    }
+
+    private fun currentDisplayId(): Int? = runCatching {
+        currentDisplay()?.displayId
+    }.getOrNull()
+
+    private fun registerDisplayListeners() {
+        runCatching {
+            if (!displayListenerRegistered) {
+                val dm = displayManager ?: getSystemService(DisplayManager::class.java)
+                displayManager = dm
+                if (dm != null) {
+                    dm.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+                    displayListenerRegistered = true
+                }
+            }
+        }
+        runCatching {
+            if (!powerSaveReceiverRegistered) {
+                val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registerReceiver(powerSaveReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    registerReceiver(powerSaveReceiver, filter)
+                }
+                powerSaveReceiverRegistered = true
+            }
+        }
+    }
+
+    private fun unregisterDisplayListeners() {
+        runCatching {
+            if (displayListenerRegistered) {
+                displayManager?.unregisterDisplayListener(displayListener)
+                displayListenerRegistered = false
+            }
+        }
+        runCatching {
+            if (powerSaveReceiverRegistered) {
+                unregisterReceiver(powerSaveReceiver)
+                powerSaveReceiverRegistered = false
+            }
+        }
+    }
+
+    private fun updateDisplayRefreshRate() {
+        runCatching {
+            val win = window ?: return
+            val powerManager = getSystemService(PowerManager::class.java)
+            val powerSave = powerManager?.isPowerSaveMode == true
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                win.setFrameRatePowerSavingsBalanced(true)
+                win.setFrameRateBoostOnTouchEnabled(!powerSave)
+            }
+
+            val targetDisplay = currentDisplay()
+
+            var desiredModeId = 0
+            var desiredRefreshRate = 0f
+
+            if (!powerSave && targetDisplay != null) {
+                val currentMode = targetDisplay.mode
+                val bestMode = targetDisplay.supportedModes
+                    .asSequence()
+                    .filter {
+                        it.physicalWidth == currentMode.physicalWidth &&
+                            it.physicalHeight == currentMode.physicalHeight
+                    }
+                    .maxByOrNull { it.refreshRate }
+                if (bestMode != null) {
+                    desiredModeId = bestMode.modeId
+                    desiredRefreshRate = bestMode.refreshRate
+                }
+            }
+
+            val attrs = win.attributes
+            @Suppress("DEPRECATION")
+            val changed = attrs.preferredDisplayModeId != desiredModeId ||
+                attrs.preferredRefreshRate != desiredRefreshRate
+            if (changed) {
+                attrs.preferredDisplayModeId = desiredModeId
+                @Suppress("DEPRECATION")
+                attrs.preferredRefreshRate = desiredRefreshRate
+                win.attributes = attrs
+            }
+        }
+    }
+}
+"""
+
+
+def patch_main_activity() -> None:
+    kotlin_root = Path("android/app/src/main/kotlin")
+    if not kotlin_root.exists():
+        die(f"{kotlin_root} not found")
+    matches = list(kotlin_root.rglob("MainActivity.kt"))
+    if len(matches) != 1:
+        die(f"expected 1 MainActivity.kt under {kotlin_root}, found {len(matches)}")
+    p = matches[0]
+    t = p.read_text(encoding="utf-8")
+    pkg_match = re.search(r"^package\s+([A-Za-z0-9_.]+)\s*$", t, re.M)
+    if not pkg_match:
+        die(f"package declaration missing in {p}")
+    package_name = pkg_match.group(1)
+    if "private fun updateDisplayRefreshRate()" in t:
+        return
+    if "import io.flutter.embedding.android.FlutterActivity" not in t:
+        die(f"expected FlutterActivity import missing in {p}")
+    if not re.search(r"^\s*class\s+MainActivity\s*:\s*FlutterActivity\(\s*\)\s*$", t, re.M):
+        die(f"expected 'class MainActivity : FlutterActivity()' anchor missing in {p}")
+    out = MAIN_ACTIVITY_KT.replace("__PACKAGE__", package_name)
+    p.write_text(out, encoding="utf-8")
+    for needle in (
+        f"package {package_name}",
+        "class MainActivity : FlutterActivity()",
+        "preferredDisplayModeId",
+        "isPowerSaveMode",
+    ):
+        if needle not in out:
+            die(f"MainActivity verification failed: {needle} missing")
+
+
 def main() -> None:
     make_icons()
     make_stat_icon()
     patch_manifest()
     patch_proguard()
     patch_gradle()
+    patch_main_activity()
     print("patch_android: all patches applied")
 
 

@@ -127,8 +127,8 @@ void main() {
     await settle(t);
     // Typed instead: the desktop decides.
     await t.enterText(find.descendant(of: find.byType(Composer), matching: find.byType(TextField)), '/compact');
-    await t.pump();
-    await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+    await settle(t);
+    await t.tap(find.text('Queue'));
     await settle(t);
     await t.tap(find.text('Compact'));
     await settle(t);

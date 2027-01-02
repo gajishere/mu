@@ -1,4 +1,5 @@
 import '../material.dart';
+import '../motion.dart';
 import '../squad_logic.dart';
 import '../theme.dart';
 import 'pressable.dart';
@@ -286,6 +287,7 @@ class CountBadge extends StatelessWidget {
           height: 1.1,
           fontWeight: FontWeight.w600,
           color: neutral ? MuColors.ink2 : MuColors.onAttention,
+          fontFeatures: const [FontFeature.tabularFigures()],
         ),
       ),
     );
@@ -398,38 +400,63 @@ class MuSegmented<T> extends StatelessWidget {
   static Color get lifted => MuColors.isLight ? MuColors.bg0 : MuColors.lineStrong;
 
   @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(2),
-        decoration: BoxDecoration(color: MuColors.bg2, borderRadius: MuRadius.rMd),
-        child: Row(
-          children: [
-            for (final (v, label) in options)
-              Expanded(
-                child: Pressable(
-                  radius: MuRadius.md - 2,
-                  selected: v == value,
-                  semanticLabel: spoken(label),
-                  onTap: onChanged == null ? null : () => onChanged!(v),
-                  child: AnimatedContainer(
-                    duration: MuMotion.d(context, MuMotion.fast),
-                    width: double.infinity,
-                    height: 48,
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(horizontal: MuSpace.x1),
-                    decoration: BoxDecoration(
-                      color: v == value ? lifted : lifted.withValues(alpha: 0),
-                      borderRadius: BorderRadius.circular(MuRadius.md - 2),
-                    ),
-                    child: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(label, maxLines: 1, style: MuText.label.copyWith(color: v == value ? MuColors.ink1 : MuColors.ink2, fontWeight: v == value ? FontWeight.w600 : null)),
-                    ),
+  Widget build(BuildContext context) {
+    final idx = options.indexWhere((o) => o.$1 == value);
+    final alignX = options.length <= 1 || idx < 0 ? 0.0 : -1.0 + 2.0 * idx / (options.length - 1);
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(color: MuColors.bg2, borderRadius: MuRadius.rMd),
+      child: Stack(
+        children: [
+          if (idx >= 0)
+            Positioned.fill(
+              child: AnimatedAlign(
+                duration: MuMotion.d(context, MuMotion.base),
+                curve: kSettle,
+                alignment: Alignment(alignX, 0),
+                child: FractionallySizedBox(
+                  widthFactor: 1 / options.length,
+                  heightFactor: 1,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: lifted, borderRadius: BorderRadius.circular(MuRadius.md - 2)),
                   ),
                 ),
               ),
-          ],
-        ),
-      );
+            ),
+          Row(
+            children: [
+              for (final (v, label) in options)
+                Expanded(
+                  child: Pressable(
+                    radius: MuRadius.md - 2,
+                    selected: v == value,
+                    semanticLabel: spoken(label),
+                    onTap: onChanged == null ? null : () => onChanged!(v),
+                    child: Container(
+                      width: double.infinity,
+                      height: 48,
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(horizontal: MuSpace.x1),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          label,
+                          maxLines: 1,
+                          style: MuText.label.copyWith(
+                            color: v == value ? MuColors.ink1 : MuColors.ink2,
+                            fontWeight: v == value ? FontWeight.w600 : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// A page with nothing on it yet: what it is for, in one or two lines, and what to do.

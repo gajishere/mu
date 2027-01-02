@@ -82,6 +82,9 @@ const KNOWN_ACTIONS: &[&str] = &[
     "entries_before",
     "models",
     "set_stage_model",
+    "stage_roles",
+    "add_stage",
+    "remove_stage",
     "set_bypass",
     "view_session",
     "folders",
@@ -112,6 +115,8 @@ pub(super) const GUARDED_ACTIONS: &[&str] = &[
     "compact",
     "set_plan_mode",
     "set_stage_model",
+    "add_stage",
+    "remove_stage",
     "queue_edit",
     "queue_remove",
     "queue_send_now",
@@ -336,17 +341,29 @@ fn effort_from_str(raw: &str) -> Option<EffortLevel> {
     }
 }
 
+fn provider_display_name(p: crate::model::Provider) -> &'static str {
+    match p {
+        crate::model::Provider::Anthropic => "Claude",
+        crate::model::Provider::OpenAI => "Codex",
+        crate::model::Provider::Google => "Gemini",
+        crate::model::Provider::XAi => "Grok",
+        crate::model::Provider::Local => "On this PC",
+        crate::model::Provider::OpenCode => "OpenCode",
+    }
+}
+
 fn model_json(m: &ModelSpec) -> Value {
     json!({
         "id": m.cli_model_id,
         "name": m.display_name,
         "provider": m.provider.cli_label(),
+        "provider_name": provider_display_name(m.provider),
     })
 }
 
 /// mu Agent in the shape of a model (`models`, and the reply to picking it).
 fn mu_agent_json() -> Value {
-    json!({"id": MU_AGENT_ID, "name": crate::mu_agent::NAME, "provider": "mu"})
+    json!({"id": MU_AGENT_ID, "name": crate::mu_agent::NAME, "provider": "mu", "provider_name": crate::mu_agent::NAME})
 }
 
 /// `models{}`: the read-only catalog the stage pickers offer, mu Agent first.
@@ -356,6 +373,144 @@ pub(super) fn models_reply(catalog: &[ModelSpec]) -> Value {
         "models": std::iter::once(mu_agent_json()).chain(catalog.iter().map(model_json)).collect::<Vec<_>>(),
         "efforts": EffortLevel::all().iter().map(|e| e.cli_value()).collect::<Vec<_>>(),
     })
+}
+
+/// Maximum stages a session may have when adding from the phone.
+pub(super) const MAX_REMOTE_STAGES: usize = 12;
+
+fn role_about(brief: &str) -> String {
+    let body = brief.split_once(": ").map(|(_, rest)| rest).unwrap_or(brief).trim();
+    if body.is_empty() {
+        return String::new();
+    }
+    let mut chars = body.chars();
+    let mut out = match chars.next() {
+        Some(c) => c.to_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
+    };
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+fn preset_about(id: &str) -> Option<&'static str> {
+    match id {
+        "planner" => Some("Plans the steps before any code is changed."),
+        "plan-second-opinion" => Some("Gives a second opinion on a plan before work starts."),
+        "scout" => Some("Quickly finds the right files and places in the project."),
+        "researcher" => Some("Looks up background information across the project and the web."),
+        "worker" => Some("Writes and changes the code the lead asks for."),
+        "diff-reviewer" => Some("Reviews code changes to catch bugs and missed details."),
+        "visual-checker" => Some("Checks the look and layout of screens for visual problems."),
+        "browser-verifier" => Some("Tests the app live in a browser to make sure it works."),
+        "bug-second-opinion" => Some("Takes a fresh look at a stubborn bug."),
+        _ => None,
+    }
+}
+
+/// `stage_roles{}`: the desktop's own role presets for stages after the lead.
+pub(super) fn stage_roles_reply() -> Value {
+    let roles: Vec<Value> = crate::ui::agent_setup::grouped_role_presets()
+        .into_iter()
+        .flat_map(|(cat, entries)| {
+            entries.into_iter().filter_map(move |(_, p)| {
+                if p.kind == crate::model::AgentRoleKind::Lead {
+                    return None;
+                }
+                Some(json!({
+                    "id": p.id,
+                    "name": p.role,
+                    "category": cat.label(),
+                    "about": preset_about(p.id)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| role_about(p.brief)),
+                }))
+            })
+        })
+        .collect();
+    json!({"ok": true, "roles": roles})
+}
+
+/// `add_stage{role, model_id, effort}`: appends a helper stage from a built-in role preset,
+/// never while a run is active and never in a chat session.
+pub(super) fn apply_add_stage(
+    sess: &mut Session,
+    catalog: &[ModelSpec],
+    default_sandbox: crate::model::SandboxMode,
+    default_ultracode: bool,
+    run_active: bool,
+    params: &Value,
+) -> Value {
+    if run_active {
+        return err_reply("run_active");
+    }
+    if sess.chat {
+        return err_reply("not_in_chat");
+    }
+    if sess.nodes.len() >= MAX_REMOTE_STAGES {
+        return err_reply("too_many_stages");
+    }
+    let role_id = params.get("role").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(preset) = crate::model::AgentNode::role_presets()
+        .into_iter()
+        .find(|p| p.kind != crate::model::AgentRoleKind::Lead && p.id == role_id)
+    else {
+        return err_reply("unknown_role");
+    };
+    let model_id = params.get("model_id").and_then(|v| v.as_str()).unwrap_or("");
+    if model_id == MU_AGENT_ID {
+        return err_reply("mu_agent_lead_only");
+    }
+    let Some(model) = ModelSpec::resolve_from_catalog(model_id, catalog) else {
+        return err_reply("unknown_model");
+    };
+    let effort_raw = params.get("effort").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(effort) = effort_from_str(effort_raw) else {
+        return err_reply("unknown_effort");
+    };
+    let mut node = crate::model::AgentNode::new_subagent();
+    node.sandbox = default_sandbox;
+    node.ultracode = default_ultracode;
+    node.apply_preset(&preset, false);
+    node.model = model;
+    node.effort = effort;
+    let model_v = model_json(&node.model);
+    let effort_v = node.effort.cli_value();
+    let stage = sess.nodes.len();
+    sess.nodes.push(node);
+    json!({
+        "ok": true,
+        "stage": stage,
+        "model": model_v,
+        "effort": effort_v,
+    })
+}
+
+/// `remove_stage{stage, role}`: removes a helper stage (never stage 0), refused while running
+/// or when the stage's current role no longer matches `role`.
+pub(super) fn apply_remove_stage(
+    sess: &mut Session,
+    run_active: bool,
+    params: &Value,
+) -> Value {
+    if run_active {
+        return err_reply("run_active");
+    }
+    let Some(stage) = params
+        .get("stage")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as usize)
+        .filter(|&i| i > 0 && i < sess.nodes.len())
+    else {
+        return err_reply("stage_not_found");
+    };
+    let role = params.get("role").and_then(|v| v.as_str()).unwrap_or("");
+    if sess.nodes[stage].role != role {
+        return err_reply("stage_changed");
+    }
+    sess.nodes.remove(stage);
+    ok_reply()
 }
 
 /// `set_stage_model`: changes only the model and effort of one stage, never while a run is
@@ -935,6 +1090,7 @@ impl MuApp {
             }
             "entries_before" => entries_before_reply(self.active_session(), params),
             "models" => models_reply(&self.provider_catalog.models),
+            "stage_roles" => stage_roles_reply(),
             "set_bypass" => match set_bypass_check(params) {
                 Err(reply) => reply,
                 Ok(()) => {
@@ -953,6 +1109,36 @@ impl MuApp {
                 if let Some(on) = mu {
                     self.set_mu_agent(&sid, on, cx);
                 }
+                if reply.get("ok") == Some(&json!(true)) {
+                    self.persist_session(&sid, cx);
+                    cx.notify();
+                }
+                reply
+            }
+            "add_stage" => {
+                let sid = self.active_session().id.clone();
+                let busy = self.active_runs.contains_key(&sid) || self.bg_reviews.contains_key(&sid);
+                let catalog = self.provider_catalog.models.clone();
+                let default_sandbox = self.config.orchestration.default_sandbox;
+                let default_ultracode = self.config.orchestration.default_ultracode;
+                let reply = apply_add_stage(
+                    self.active_session_mut(),
+                    &catalog,
+                    default_sandbox,
+                    default_ultracode,
+                    busy,
+                    params,
+                );
+                if reply.get("ok") == Some(&json!(true)) {
+                    self.persist_session(&sid, cx);
+                    cx.notify();
+                }
+                reply
+            }
+            "remove_stage" => {
+                let sid = self.active_session().id.clone();
+                let busy = self.active_runs.contains_key(&sid) || self.bg_reviews.contains_key(&sid);
+                let reply = apply_remove_stage(self.active_session_mut(), busy, params);
                 if reply.get("ok") == Some(&json!(true)) {
                     self.persist_session(&sid, cx);
                     cx.notify();
@@ -1055,6 +1241,9 @@ pub(super) mod tests {
             "entries_before",
             "models",
             "set_stage_model",
+            "stage_roles",
+            "add_stage",
+            "remove_stage",
             "set_bypass",
         ] {
             assert!(is_known_action(a), "{a} must be a known action");
@@ -1221,11 +1410,158 @@ pub(super) mod tests {
         assert_eq!(r["ok"], true);
         let models = r["models"].as_array().unwrap();
         assert_eq!(models.len(), ModelSpec::catalog().len() + 1);
-        assert_eq!(models[0], json!({"id": "mu-agent", "name": "mu Agent", "provider": "mu"}));
+        assert_eq!(
+            models[0],
+            json!({"id": "mu-agent", "name": "mu Agent", "provider": "mu", "provider_name": "mu Agent"})
+        );
         for m in models {
-            assert!(m["id"].is_string() && m["name"].is_string() && m["provider"].is_string());
+            assert!(
+                m["id"].is_string()
+                    && m["name"].is_string()
+                    && m["provider"].is_string()
+                    && m["provider_name"].is_string()
+            );
         }
         assert_eq!(r["efforts"], json!(["low", "medium", "high", "xhigh", "max"]));
+    }
+
+    #[test]
+    fn stage_roles_lists_only_non_lead_presets_with_about() {
+        let r = stage_roles_reply();
+        assert_eq!(r["ok"], true);
+        let roles = r["roles"].as_array().unwrap();
+        assert!(!roles.is_empty());
+        assert!(roles.iter().all(|x| x["id"] != "orchestrator"));
+        assert!(roles.iter().all(|x| x["category"] != "Decide"));
+        for role in roles {
+            assert!(!role["id"].as_str().unwrap_or("").is_empty());
+            assert!(!role["name"].as_str().unwrap_or("").is_empty());
+            assert!(!role["category"].as_str().unwrap_or("").is_empty());
+            let about = role["about"].as_str().unwrap_or("");
+            assert!(!about.is_empty() && about.ends_with('.'), "{role}");
+        }
+        assert!(roles.iter().any(|x| x["id"] == "worker" && x["name"] == "Worker" && x["category"] == "Do"));
+    }
+
+    #[test]
+    fn every_non_lead_preset_has_its_own_plain_about_sentence() {
+        let banned = ["claude", "gemini", "openai", "anthropic", "google", "grok", "codex"];
+        for p in AgentNode::role_presets() {
+            if p.kind == crate::model::AgentRoleKind::Lead {
+                continue;
+            }
+            let sentence = preset_about(p.id)
+                .unwrap_or_else(|| panic!("preset `{}` is missing a plain about sentence", p.id));
+            assert!(!sentence.is_empty() && sentence.ends_with('.'), "{}: {sentence}", p.id);
+            let lower = sentence.to_ascii_lowercase();
+            for name in banned {
+                assert!(!lower.contains(name), "{}: mentions {name}: {sentence}", p.id);
+            }
+        }
+    }
+
+    #[test]
+    fn add_stage_appends_preset_and_rejects_invalid_requests() {
+        let mut s = session("a");
+        let start_len = s.nodes.len();
+        let catalog = ModelSpec::catalog();
+        let ok = apply_add_stage(
+            &mut s,
+            &catalog,
+            SandboxMode::MainWorkspace,
+            true,
+            false,
+            &json!({"role": "worker", "model_id": "haiku", "effort": "high", "sandbox": "main", "brief": "hijack"}),
+        );
+        assert_eq!(ok["ok"], true, "{ok}");
+        assert_eq!(ok["stage"], start_len);
+        assert_eq!(ok["model"]["id"], "haiku");
+        assert_eq!(ok["effort"], "high");
+        assert_eq!(s.nodes.len(), start_len + 1);
+        let added = s.nodes.last().unwrap();
+        assert_eq!(added.role, "Worker");
+        assert_eq!(added.model.cli_model_id, "haiku");
+        assert_eq!(added.effort, EffortLevel::High);
+        assert_eq!(added.sandbox, SandboxMode::GitWorktree, "preset sandbox wins, never phone param");
+        assert_eq!(added.ultracode, true, "default_ultracode from config");
+        assert_ne!(added.brief, "hijack", "phone cannot set brief");
+
+        let before = s.nodes.len();
+        let bad = |s: &mut Session, running: bool, p: Value| {
+            apply_add_stage(s, &catalog, SandboxMode::GitWorktree, false, running, &p)
+        };
+        assert_eq!(
+            bad(&mut s, true, json!({"role": "worker", "model_id": "haiku", "effort": "low"}))["error"],
+            "run_active"
+        );
+        assert_eq!(
+            bad(&mut s, false, json!({"role": "orchestrator", "model_id": "haiku", "effort": "low"}))["error"],
+            "unknown_role"
+        );
+        assert_eq!(
+            bad(&mut s, false, json!({"role": "nope", "model_id": "haiku", "effort": "low"}))["error"],
+            "unknown_role"
+        );
+        assert_eq!(
+            bad(&mut s, false, json!({"role": "worker", "model_id": "mu-agent", "effort": "low"}))["error"],
+            "mu_agent_lead_only"
+        );
+        assert_eq!(
+            bad(&mut s, false, json!({"role": "worker", "model_id": "no-such-model", "effort": "low"}))["error"],
+            "unknown_model"
+        );
+        assert_eq!(
+            bad(&mut s, false, json!({"role": "worker", "model_id": "haiku", "effort": "turbo"}))["error"],
+            "unknown_effort"
+        );
+        assert_eq!(s.nodes.len(), before);
+
+        // Chat session has only one model.
+        let mut chat = session("c");
+        chat.chat = true;
+        assert_eq!(
+            bad(&mut chat, false, json!({"role": "worker", "model_id": "haiku", "effort": "low"}))["error"],
+            "not_in_chat"
+        );
+
+        // Stage cap of 12.
+        while s.nodes.len() < MAX_REMOTE_STAGES {
+            s.nodes.push(AgentNode::new_subagent());
+        }
+        assert_eq!(
+            bad(&mut s, false, json!({"role": "worker", "model_id": "haiku", "effort": "low"}))["error"],
+            "too_many_stages"
+        );
+    }
+
+    #[test]
+    fn remove_stage_guards_lead_running_and_stale_role() {
+        let mut s = session("a");
+        let start_len = s.nodes.len();
+        let lead_role = s.nodes[0].role.clone();
+        let helper_role = s.nodes[1].role.clone();
+
+        assert_eq!(
+            apply_remove_stage(&mut s, true, &json!({"stage": 1, "role": helper_role}))["error"],
+            "run_active"
+        );
+        assert_eq!(
+            apply_remove_stage(&mut s, false, &json!({"stage": 0, "role": lead_role}))["error"],
+            "stage_not_found"
+        );
+        assert_eq!(
+            apply_remove_stage(&mut s, false, &json!({"stage": 99, "role": helper_role}))["error"],
+            "stage_not_found"
+        );
+        assert_eq!(
+            apply_remove_stage(&mut s, false, &json!({"stage": 1, "role": "Different"}))["error"],
+            "stage_changed"
+        );
+        assert_eq!(s.nodes.len(), start_len);
+
+        let ok = apply_remove_stage(&mut s, false, &json!({"stage": 1, "role": helper_role}));
+        assert_eq!(ok, json!({"ok": true}));
+        assert_eq!(s.nodes.len(), start_len - 1);
     }
 
     #[test]

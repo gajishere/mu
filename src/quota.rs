@@ -92,6 +92,19 @@ pub struct ProviderQuota {
     pub updated_at_unix: i64,
 }
 
+/// The single list of metered providers in display order, shared by the desktop usage card,
+/// pace alerts, and the phone's `quotas.list` snapshot field.
+pub const METERED_PROVIDERS: &[(Provider, &str)] = &[
+    (Provider::Anthropic, "Claude"),
+    (Provider::OpenAI, "Codex"),
+    (Provider::Google, "Gemini"),
+    (Provider::XAi, "Grok"),
+    (Provider::OpenCode, "OpenCode"),
+];
+
+pub const GEMINI_ULTRA_NOTE: &str =
+    "Google AI Ultra via Pi: separate monthly allowance (no meter yet)";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderQuotas {
@@ -225,6 +238,21 @@ impl ProviderQuotas {
             Provider::OpenCode => self.opencode.as_ref(),
             // The user's own hardware has no plan to run out of.
             Provider::Local => None,
+        }
+    }
+
+    /// Whether `provider` should appear in usage views (desktop card and phone `quotas.list`).
+    /// Grok only shows when its plan has a meter; OpenCode only while a window is unexpired.
+    pub fn is_visible_in_usage(&self, provider: Provider) -> bool {
+        let q = self.get(provider);
+        match provider {
+            Provider::XAi => q.is_some_and(|q| q.weekly.is_some() || q.monthly.is_some()),
+            Provider::OpenCode => q.is_some_and(|q| {
+                q.five_hour.as_ref().and_then(QuotaWindow::unexpired).is_some()
+                    || q.weekly.as_ref().and_then(QuotaWindow::unexpired).is_some()
+                    || q.monthly.as_ref().and_then(QuotaWindow::unexpired).is_some()
+            }),
+            _ => true,
         }
     }
 

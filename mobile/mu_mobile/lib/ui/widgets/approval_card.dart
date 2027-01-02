@@ -483,21 +483,44 @@ class _Command extends StatelessWidget {
             borderRadius: MuRadius.rSm,
             border: Border.all(color: danger ? MuColors.dangerLine : MuColors.line),
           ),
+          clipBehavior: Clip.antiAlias,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: long && !expanded ? collapsedH : cap),
             // At its end the command hands the drag to the card. On a short screen it can fill all of the visible
             // card, and the answers below would be out of reach.
-            child: NotificationListener<OverscrollNotification>(
-              onNotification: (n) {
-                outer?.jumpTo((outer.pixels + n.overscroll).clamp(outer.minScrollExtent, outer.maxScrollExtent));
-                return outer != null;
-              },
-              child: Scrollbar(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(MuSpace.x3),
-                  child: Text(command, softWrap: true, style: MuText.mono),
+            child: Stack(
+              children: [
+                NotificationListener<OverscrollNotification>(
+                  onNotification: (n) {
+                    outer?.jumpTo((outer.pixels + n.overscroll).clamp(outer.minScrollExtent, outer.maxScrollExtent));
+                    return outer != null;
+                  },
+                  child: Scrollbar(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(MuSpace.x3),
+                      child: Text(command, softWrap: true, style: MuText.mono),
+                    ),
+                  ),
                 ),
-              ),
+                if (long && !expanded)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: MuSpace.x6,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                            colors: [MuColors.bg1, MuColors.bg1.withValues(alpha: 0)],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -519,8 +542,12 @@ class _Command extends StatelessWidget {
                         style: MuText.label,
                       ),
                     ),
-                    Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                        size: MuIcon.md, color: MuColors.ink2),
+                    AnimatedRotation(
+                      turns: expanded ? 0.5 : 0,
+                      duration: MuMotion.d(context, MuMotion.base),
+                      curve: MuMotion.out,
+                      child: Icon(Icons.expand_more_rounded, size: MuIcon.md, color: MuColors.ink2),
+                    ),
                   ],
                 ),
               ),

@@ -2051,7 +2051,7 @@ impl MuApp {
                     }
                     if let Some(payload) = this.maybe_build_remote_push_payload() {
                         if let Some(ref rs) = this.remote_server {
-                            rs.push_snapshot_json(&payload);
+                            rs.push_snapshot_json_with_urgent(&payload, this.remote_tracker.urgent_seq());
                         }
                     }
                 });
@@ -25216,19 +25216,17 @@ impl MuApp {
         let gemini_ultra = self.config.providers.gemini_on_ultra();
         let inspector_delta = inspector_w - crate::ui::layout::DEFAULT_INSPECTOR_WIDTH_PX;
         let meter_bar_max = (86.0 + inspector_delta * 0.5).max(16.0);
-        let grok = self.provider_quotas.get(Provider::XAi);
-        let opencode = self.provider_quotas.get(Provider::OpenCode);
-        let rows: [(Provider, &str, Option<&ProviderQuota>); 5] = [
-            (Provider::Anthropic, "Claude", self.provider_quotas.get(Provider::Anthropic)),
-            (Provider::OpenAI, "Codex", self.provider_quotas.get(Provider::OpenAI)),
-            (
-                Provider::Google,
-                "Gemini",
-                if gemini_ultra { None } else { self.provider_quotas.get(Provider::Google) },
-            ),
-            (Provider::XAi, "Grok", grok),
-            (Provider::OpenCode, "OpenCode", opencode),
-        ];
+        let rows: Vec<(Provider, &str, Option<&ProviderQuota>)> = crate::quota::METERED_PROVIDERS
+            .iter()
+            .map(|&(prov, name)| {
+                let q = if gemini_ultra && prov == Provider::Google {
+                    None
+                } else {
+                    self.provider_quotas.get(prov)
+                };
+                (prov, name, q)
+            })
+            .collect();
 
         let now = chrono::Local::now();
         let alerts: Vec<_> = rows.iter().filter_map(|(_, name, q)| Some((*name, (*q)?.pace_alert(now)?))).collect();
@@ -25381,15 +25379,7 @@ impl MuApp {
                     // OpenCode Go only shows while at least one of its windows is unexpired.
                     .children(
                         rows.into_iter()
-                            .filter(|r| match r.0 {
-                                Provider::XAi => r.2.is_some_and(|q| q.weekly.is_some() || q.monthly.is_some()),
-                                Provider::OpenCode => r.2.is_some_and(|q| {
-                                    q.five_hour.as_ref().and_then(QuotaWindow::unexpired).is_some()
-                                        || q.weekly.as_ref().and_then(QuotaWindow::unexpired).is_some()
-                                        || q.monthly.as_ref().and_then(QuotaWindow::unexpired).is_some()
-                                }),
-                                _ => true,
-                            })
+                            .filter(|r| self.provider_quotas.is_visible_in_usage(r.0))
                             .map(|(prov, name, q)| {
                         // Claude's limits only arrive with a turn; its plan can be known before.
                         let waiting = prov == Provider::Anthropic
@@ -25436,7 +25426,7 @@ impl MuApp {
                                 div()
                                     .text_size(crate::ui::theme::ts(9.5))
                                     .text_color(p.ink_3)
-                                    .child("Google AI Ultra via Pi: separate monthly allowance (no meter yet)")
+                                    .child(crate::quota::GEMINI_ULTRA_NOTE)
                                     .into_any_element()
                             } else if prov == Provider::XAi {
                                 // Grok has a single window.

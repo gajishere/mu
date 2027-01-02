@@ -34,7 +34,7 @@ use queue::{EventClass, EventQueue, QUEUE_CAP_BYTES, splice_conn};
 
 pub const MU_REMOTE_ALPN: &[u8] = b"/mu/remote/1";
 pub const PROTO_VERSION: u32 = 2;
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// Overall budget for dial + handshake + the desktop's first line (welcome/error).
 const HANDSHAKE_BUDGET: Duration = Duration::from_secs(20);
@@ -42,6 +42,10 @@ const FIRST_DIAL: Duration = Duration::from_secs(10);
 const ONLINE_WAIT: Duration = Duration::from_secs(5);
 /// The desktop pushes at least every 5 s; silence for this long means the link is dead.
 const STALE_AFTER: Duration = Duration::from_secs(20);
+/// In quiet mode the desktop sends a sign of life every 15 s.
+const STALE_AFTER_QUIET: Duration = Duration::from_secs(50);
+/// Max zstd window accepted from the desktop (2^23 = 8 MiB).
+const ZSTD_MAX_WINDOW_LOG: u32 = 23;
 /// Base reply deadline for a request; large commands (attachment uploads) get more time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT_MAX: Duration = Duration::from_secs(180);
@@ -180,13 +184,17 @@ pub fn load_or_create_client_key(key_dir: &str) -> std::result::Result<SecretKey
 // ============================================================================
 
 pub fn build_hello(token: &str, device_name: &str, app_version: &str, caps: &[String]) -> String {
+    let mut all_caps: Vec<String> = caps.to_vec();
+    if !all_caps.iter().any(|c| c == "zstd") {
+        all_caps.push("zstd".to_string());
+    }
     format!(
         "{}\n",
         json!({
             "type": "hello",
             "token": token,
             "device_name": device_name,
-            "client": {"proto": PROTO_VERSION, "app_version": app_version, "caps": caps},
+            "client": {"proto": PROTO_VERSION, "app_version": app_version, "caps": all_caps},
         })
     )
 }
@@ -290,7 +298,40 @@ struct Active {
     out_tx: mpsc::UnboundedSender<String>,
     out_bytes: Arc<AtomicUsize>,
     cancel: watch::Sender<bool>,
+    quiet: watch::Sender<bool>,
     pending: Arc<Mutex<Pending>>,
+}
+
+#[derive(Default)]
+struct TrafficStats {
+    closed_bytes: u64,
+    live: Option<Connection>,
+}
+
+impl TrafficStats {
+    fn conn_bytes(conn: &Connection) -> u64 {
+        let s = conn.stats();
+        s.udp_rx.bytes.saturating_add(s.udp_tx.bytes)
+    }
+
+    fn set_live(&mut self, conn: Connection) {
+        if let Some(prev) = self.live.replace(conn) {
+            self.closed_bytes = self.closed_bytes.saturating_add(Self::conn_bytes(&prev));
+        }
+    }
+
+    fn finish_live(&mut self, conn: &Connection) {
+        if self.live.as_ref().is_some_and(|c| c.stable_id() == conn.stable_id()) {
+            if let Some(c) = self.live.take() {
+                self.closed_bytes = self.closed_bytes.saturating_add(Self::conn_bytes(&c));
+            }
+        }
+    }
+
+    fn total_bytes(&self) -> u64 {
+        let live = self.live.as_ref().map(Self::conn_bytes).unwrap_or(0);
+        self.closed_bytes.saturating_add(live)
+    }
 }
 
 struct Client {
@@ -298,6 +339,7 @@ struct Client {
     queue: Arc<Mutex<EventQueue>>,
     active: Mutex<Option<Active>>,
     endpoint: tokio::sync::Mutex<Option<([u8; 32], Endpoint)>>,
+    traffic: Mutex<TrafficStats>,
 }
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
@@ -319,6 +361,7 @@ fn client() -> &'static Client {
             queue: Arc::new(Mutex::new(EventQueue::new(QUEUE_CAP_BYTES))),
             active: Mutex::new(None),
             endpoint: tokio::sync::Mutex::new(None),
+            traffic: Mutex::new(TrafficStats::default()),
         }
     })
 }
@@ -355,37 +398,85 @@ struct Params {
     sk: SecretKey,
     out_rx: mpsc::UnboundedReceiver<String>,
     out_bytes: Arc<AtomicUsize>,
+    quiet_rx: watch::Receiver<bool>,
     pending: Arc<Mutex<Pending>>,
 }
 
 struct CloseOnDrop(Connection);
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
+        lock(&client().traffic).finish_live(&self.0);
         self.0.close(0u32.into(), b"bye");
     }
 }
 
-/// Newline-delimited reader with a hard per-line size limit (cancel-safe).
+struct ZstdLineDecoder {
+    dec: zstd::stream::raw::Decoder<'static>,
+    out: Vec<u8>,
+    pos: usize,
+    len: usize,
+    /// True when the last `dec.run` filled `out` completely, so zstd may still hold
+    /// decoded output internally even if all input bytes were consumed.
+    may_have_more: bool,
+}
+
+impl ZstdLineDecoder {
+    fn new() -> std::io::Result<Self> {
+        let mut dec = zstd::stream::raw::Decoder::new()?;
+        dec.set_parameter(zstd::zstd_safe::DParameter::WindowLogMax(ZSTD_MAX_WINDOW_LOG))?;
+        Ok(Self {
+            dec,
+            out: vec![0u8; 64 * 1024],
+            pos: 0,
+            len: 0,
+            may_have_more: false,
+        })
+    }
+}
+
+/// Newline-delimited reader with a hard per-line size limit (cancel-safe) and optional zstd stream.
 pub struct LineReader<R> {
     r: BufReader<R>,
     buf: Vec<u8>,
     max: usize,
     /// When bytes last arrived, also in the middle of a long line.
     last_rx: tokio::time::Instant,
+    zstd: Option<ZstdLineDecoder>,
 }
 
 #[derive(Debug)]
 pub enum LineErr {
     TooLong,
+    Decode(std::io::Error),
     Io(std::io::Error),
 }
 
 impl<R: AsyncRead + Unpin> LineReader<R> {
     pub fn new(r: R, max: usize) -> Self {
-        Self { r: BufReader::new(r), buf: Vec::new(), max, last_rx: tokio::time::Instant::now() }
+        Self {
+            r: BufReader::new(r),
+            buf: Vec::new(),
+            max,
+            last_rx: tokio::time::Instant::now(),
+            zstd: None,
+        }
+    }
+
+    /// Switches the reader to decompressing a continuous zstd stream from this point on.
+    /// Any bytes already buffered behind the previous line are fed into the decoder.
+    pub fn enable_zstd(&mut self) -> std::io::Result<()> {
+        self.zstd = Some(ZstdLineDecoder::new()?);
+        Ok(())
     }
 
     pub async fn next_line(&mut self) -> std::result::Result<Option<String>, LineErr> {
+        if self.zstd.is_none() {
+            return self.next_line_plain().await;
+        }
+        self.next_line_zstd().await
+    }
+
+    async fn next_line_plain(&mut self) -> std::result::Result<Option<String>, LineErr> {
         loop {
             let chunk = self.r.fill_buf().await.map_err(LineErr::Io)?;
             if chunk.is_empty() {
@@ -415,6 +506,81 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
             }
         }
     }
+
+    async fn next_line_zstd(&mut self) -> std::result::Result<Option<String>, LineErr> {
+        use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+        loop {
+            {
+                let dec = self.zstd.as_mut().expect("zstd enabled");
+                if dec.pos < dec.len {
+                    let avail = &dec.out[dec.pos..dec.len];
+                    match avail.iter().position(|b| *b == b'\n') {
+                        Some(i) => {
+                            if self.buf.len() + i > self.max {
+                                self.buf = Vec::new();
+                                dec.pos += i + 1;
+                                return Err(LineErr::TooLong);
+                            }
+                            self.buf.extend_from_slice(&avail[..i]);
+                            dec.pos += i + 1;
+                            let line = std::mem::take(&mut self.buf);
+                            return Ok(Some(String::from_utf8_lossy(&line).into_owned()));
+                        }
+                        None => {
+                            let n = avail.len();
+                            if self.buf.len() + n > self.max {
+                                self.buf = Vec::new();
+                                dec.pos = 0;
+                                dec.len = 0;
+                                dec.may_have_more = false;
+                                return Err(LineErr::TooLong);
+                            }
+                            self.buf.extend_from_slice(avail);
+                            dec.pos = 0;
+                            dec.len = 0;
+                        }
+                    }
+                }
+                if dec.may_have_more {
+                    let mut in_buf = InBuffer::around(&[]);
+                    let mut out_buf = OutBuffer::around(&mut dec.out[..]);
+                    let res = dec.dec.run(&mut in_buf, &mut out_buf);
+                    let produced = out_buf.pos();
+                    res.map_err(LineErr::Decode)?;
+                    dec.pos = 0;
+                    dec.len = produced;
+                    dec.may_have_more = produced == dec.out.len();
+                    if produced > 0 {
+                        continue;
+                    }
+                }
+            }
+
+            let chunk = self.r.fill_buf().await.map_err(LineErr::Io)?;
+            if chunk.is_empty() {
+                return Ok(None);
+            }
+            self.last_rx = tokio::time::Instant::now();
+
+            let dec = self.zstd.as_mut().expect("zstd enabled");
+            let mut in_buf = InBuffer::around(chunk);
+            let mut out_buf = OutBuffer::around(&mut dec.out[..]);
+            let res = dec.dec.run(&mut in_buf, &mut out_buf);
+            let consumed = in_buf.pos();
+            let produced = out_buf.pos();
+            self.r.consume(consumed);
+            res.map_err(LineErr::Decode)?;
+            dec.pos = 0;
+            dec.len = produced;
+            dec.may_have_more = produced == dec.out.len();
+            if consumed == 0 && produced == 0 {
+                return Err(LineErr::Decode(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "zstd decoder made no progress",
+                )));
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -422,6 +588,8 @@ struct Head {
     #[serde(rename = "type")]
     ty: Option<String>,
     id: Option<Value>,
+    enc: Option<String>,
+    action: Option<String>,
 }
 
 async fn wait_cancel(rx: &mut watch::Receiver<bool>) {
@@ -511,6 +679,7 @@ async fn run_connection(p: Params, mut cancel: watch::Receiver<bool>) {
             return;
         }
     };
+    lock(&client().traffic).set_live(guard.0.clone());
 
     // ---- writer ----
     let mut out_rx = p.out_rx;
@@ -530,6 +699,7 @@ async fn run_connection(p: Params, mut cancel: watch::Receiver<bool>) {
 
     // ---- read loop ----
     let mut lines = LineReader::new(recv, MAX_IN_LINE);
+    let mut quiet_rx = p.quiet_rx;
     let mut welcomed = false;
     let mut got_any = false;
     let mut fatal: Option<Fail> = None;
@@ -537,12 +707,15 @@ async fn run_connection(p: Params, mut cancel: watch::Receiver<bool>) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let end: Option<(Fail, &'static str)> = loop {
-        let wd = if got_any { lines.last_rx + STALE_AFTER } else { deadline };
+        let stale_after = if *quiet_rx.borrow() { STALE_AFTER_QUIET } else { STALE_AFTER };
+        let wd = if got_any { lines.last_rx + stale_after } else { deadline };
         tokio::select! {
             _ = wait_cancel(&mut cancel) => { writer.abort(); return; }
+            _ = quiet_rx.changed() => {}
             _ = tokio::time::sleep_until(wd) => {
                 if got_any {
-                    break Some((Fail::new(STALE, "stale", "No data from mu Desktop for 20 seconds"), "stale"));
+                    let secs = stale_after.as_secs();
+                    break Some((Fail::new(STALE, "stale", format!("No data from mu Desktop for {secs} seconds")), "stale"));
                 }
                 break Some((Fail::new(TIMEOUT, "handshake_timeout", "mu Desktop did not answer the handshake"), "timeout"));
             }
@@ -565,7 +738,14 @@ async fn run_connection(p: Params, mut cancel: watch::Receiver<bool>) {
                         let ty = head.ty.clone().unwrap_or_default();
                         let class = EventClass::of_type(&ty);
                         match ty.as_str() {
-                            "welcome" => welcomed = true,
+                            "welcome" => {
+                                welcomed = true;
+                                if head.enc.as_deref() == Some("zstd") {
+                                    if let Err(e) = lines.enable_zstd() {
+                                        break Some((Fail::new(NETWORK, "decode_failed", format!("Failed to start zstd decoder: {e}")), "network"));
+                                    }
+                                }
+                            }
                             "error" => {
                                 let v: Value = serde_json::from_str(t).unwrap_or(Value::Null);
                                 let msg = v.get("error").and_then(Value::as_str).unwrap_or("Remote error").to_string();
@@ -595,6 +775,7 @@ async fn run_connection(p: Params, mut cancel: watch::Receiver<bool>) {
                     }
                     Ok(None) => break Some((Fail::new(NETWORK, "closed", "Connection closed by mu Desktop"), "remote_closed")),
                     Err(LineErr::TooLong) => break Some((Fail::new(PROTOCOL, "line_too_long", "mu Desktop sent an oversized message"), "protocol")),
+                    Err(LineErr::Decode(e)) => break Some((Fail::new(NETWORK, "decode_failed", format!("Stream decode failed: {e}")), "network")),
                     Err(LineErr::Io(e)) => break Some((Fail::new(NETWORK, "read_failed", format!("Connection lost: {e}")), "network")),
                 }
             }
@@ -666,6 +847,7 @@ pub fn connect_rust(
 
     let (out_tx, out_rx) = mpsc::unbounded_channel::<String>();
     let (cancel_tx, cancel_rx) = watch::channel(false);
+    let (quiet_tx, quiet_rx) = watch::channel(false);
     let out_bytes = Arc::new(AtomicUsize::new(0));
     let pending = Arc::new(Mutex::new(Pending::default()));
     *active = Some(Active {
@@ -673,11 +855,12 @@ pub fn connect_rust(
         out_tx,
         out_bytes: out_bytes.clone(),
         cancel: cancel_tx,
+        quiet: quiet_tx,
         pending: pending.clone(),
     });
     emit(conn_id, json!({"type": "status", "state": "connecting", "host": ticket.host}));
 
-    let params = Params { conn_id, ticket, hello, sk, out_rx, out_bytes, pending };
+    let params = Params { conn_id, ticket, hello, sk, out_rx, out_bytes, quiet_rx, pending };
     let handle = r.rt.spawn(run_connection(params, cancel_rx));
     // Supervisor: a panic in the task must not leave the phone waiting forever.
     r.rt.spawn(async move {
@@ -730,7 +913,17 @@ pub fn send_command_rust(json_payload: &str) -> std::result::Result<(), SendErro
         }
         return Err(SendError("closed"));
     }
+    if head.action.as_deref() == Some("watch") {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            let on = v.get("params").and_then(|p| p.get("on")).and_then(Value::as_bool).unwrap_or(true);
+            let _ = a.quiet.send(!on);
+        }
+    }
     Ok(())
+}
+
+pub fn bytes_used_rust() -> u64 {
+    lock(&client().traffic).total_bytes()
 }
 
 pub fn poll_event_rust() -> Option<String> {
@@ -857,10 +1050,16 @@ fn parse_caps(s: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(s).unwrap_or_default().into_iter().take(64).collect()
 }
 
-/// ABI version of this library (currently 2).
+/// ABI version of this library (currently 3).
 #[unsafe(no_mangle)]
 pub extern "C" fn mu_remote_abi_version() -> u32 {
     ABI_VERSION
+}
+
+/// Cumulative UDP-level bytes sent and received across all connections in this process.
+#[unsafe(no_mangle)]
+pub extern "C" fn mu_remote_bytes_used() -> u64 {
+    catch_unwind(bytes_used_rust).unwrap_or(0)
 }
 
 /// Connects (v2). Always returns a JSON string (free it): `{"ok":true,"conn":N}` or
@@ -1054,7 +1253,7 @@ mod tests {
         assert_eq!(v["device_name"], "Pixel");
         assert_eq!(v["client"]["proto"], 2);
         assert_eq!(v["client"]["app_version"], "0.2.0");
-        assert_eq!(v["client"]["caps"], json!(["ctx", "git"]));
+        assert_eq!(v["client"]["caps"], json!(["ctx", "git", "zstd"]));
     }
 
     #[test]
@@ -1195,5 +1394,222 @@ mod tests {
         let v: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(v["ok"], false);
         assert_eq!(v["code"], "invalid_utf8");
+    }
+
+    fn compress_line(enc: &mut zstd::stream::raw::Encoder<'static>, line: &[u8]) -> Vec<u8> {
+        use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+        let mut out = Vec::new();
+        let mut scratch = [0u8; 16 * 1024];
+        let mut in_b = InBuffer::around(line);
+        while in_b.pos() < line.len() {
+            let mut out_b = OutBuffer::around(&mut scratch[..]);
+            enc.run(&mut in_b, &mut out_b).unwrap();
+            out.extend_from_slice(out_b.as_slice());
+        }
+        loop {
+            let mut out_b = OutBuffer::around(&mut scratch[..]);
+            let rem = enc.flush(&mut out_b).unwrap();
+            out.extend_from_slice(out_b.as_slice());
+            if rem == 0 {
+                break;
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn zstd_line_reader_round_trip_with_buffered_bytes_and_cancel() {
+        use tokio::io::AsyncWriteExt;
+        let (mut tx, rx) = tokio::io::duplex(64 * 1024);
+        let mut r = LineReader::new(rx, MAX_IN_LINE);
+        let mut enc = zstd::stream::raw::Encoder::new(3).unwrap();
+        enc.set_parameter(zstd::zstd_safe::CParameter::WindowLog(22)).unwrap();
+        enc.set_parameter(zstd::zstd_safe::CParameter::EnableLongDistanceMatching(true)).unwrap();
+
+        // Send welcome + FIRST compressed snapshot in a single write so compressed bytes are
+        // already sitting in BufReader's buffer behind welcome\n!
+        let snap1 = format!("{{\"type\":\"snapshot\",\"data\":{{\"n\":1,\"t\":\"{}\"}}}}\n", "a".repeat(2000));
+        let mut combined = b"{\"type\":\"welcome\",\"host\":\"pc\",\"enc\":\"zstd\"}\n".to_vec();
+        combined.extend_from_slice(&compress_line(&mut enc, snap1.as_bytes()));
+        tx.write_all(&combined).await.unwrap();
+
+        let w = r.next_line().await.unwrap().unwrap();
+        assert!(w.contains("\"enc\":\"zstd\""));
+        r.enable_zstd().unwrap();
+
+        let l1 = r.next_line().await.unwrap().unwrap();
+        assert_eq!(l1, snap1.trim_end());
+
+        // Write half of a reply, cancel next_line() mid-read, then write the rest + 2 growing snapshots.
+        let reply = b"{\"type\":\"reply\",\"id\":\"1\",\"data\":{\"ok\":true}}\n";
+        let reply_z = compress_line(&mut enc, reply);
+        let split = (reply_z.len() / 2).max(1);
+        tx.write_all(&reply_z[..split]).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(25), r.next_line()).await.is_err());
+
+        tx.write_all(&reply_z[split..]).await.unwrap();
+        let snap2 = format!("{{\"type\":\"snapshot\",\"data\":{{\"n\":2,\"t\":\"{}b\"}}}}\n", "a".repeat(2000));
+        let snap3 = format!("{{\"type\":\"snapshot\",\"data\":{{\"n\":3,\"t\":\"{}bc\"}}}}\n", "a".repeat(2000));
+        tx.write_all(&compress_line(&mut enc, snap2.as_bytes())).await.unwrap();
+        tx.write_all(&compress_line(&mut enc, snap3.as_bytes())).await.unwrap();
+
+        assert_eq!(r.next_line().await.unwrap().unwrap(), std::str::from_utf8(reply).unwrap().trim_end());
+        assert_eq!(r.next_line().await.unwrap().unwrap(), snap2.trim_end());
+        assert_eq!(r.next_line().await.unwrap().unwrap(), snap3.trim_end());
+    }
+
+    #[tokio::test]
+    async fn zstd_decompression_bomb_and_corrupt_stream_are_rejected() {
+        let mut enc = zstd::stream::raw::Encoder::new(3).unwrap();
+        // A tiny compressed payload that expands to > 1024 bytes (MAX for this test reader).
+        let bomb = format!("{}\n", "A".repeat(100_000));
+        let compressed = compress_line(&mut enc, bomb.as_bytes());
+        assert!(compressed.len() < 100, "compressed bomb should be tiny, got {}", compressed.len());
+        let mut r = LineReader::new(compressed.as_slice(), 1024);
+        r.enable_zstd().unwrap();
+        assert!(matches!(r.next_line().await, Err(LineErr::TooLong)));
+
+        // Corrupt zstd bytes yield LineErr::Decode (retryable network error).
+        let garbage: &[u8] = b"\x00\x01\x02\x03not-zstd-frame";
+        let mut r2 = LineReader::new(garbage, 1024);
+        r2.enable_zstd().unwrap();
+        assert!(matches!(r2.next_line().await, Err(LineErr::Decode(_))));
+    }
+
+    #[test]
+    fn build_hello_adds_zstd_without_duplicating() {
+        let h = build_hello("t", "d", "0.5.0", &["ctx".into(), "zstd".into()]);
+        let v: Value = serde_json::from_str(h.trim()).unwrap();
+        assert_eq!(v["client"]["caps"], json!(["ctx", "zstd"]));
+    }
+
+    fn new_test_zstd_encoder() -> zstd::stream::raw::Encoder<'static> {
+        let mut enc = zstd::stream::raw::Encoder::new(3).unwrap();
+        enc.set_parameter(zstd::zstd_safe::CParameter::WindowLog(22)).unwrap();
+        enc.set_parameter(zstd::zstd_safe::CParameter::EnableLongDistanceMatching(true)).unwrap();
+        enc
+    }
+
+    #[tokio::test]
+    async fn zstd_large_200kb_and_growing_lines_arrive_without_more_data() {
+        use tokio::io::AsyncWriteExt;
+        let (mut tx, rx) = tokio::io::duplex(256 * 1024);
+        let mut r = LineReader::new(rx, MAX_IN_LINE);
+        r.enable_zstd().unwrap();
+        let mut enc = new_test_zstd_encoder();
+
+        let timeout = Duration::from_secs(2);
+        let mut body = "repetitive_json_payload_".repeat(9000); // ~216 KB
+        let line0 = format!("{{\"type\":\"snapshot\",\"data\":{{\"n\":0,\"body\":\"{body}\"}}}}\n");
+        assert!(line0.len() > 200 * 1024);
+        let z0 = compress_line(&mut enc, line0.as_bytes());
+        assert!(z0.len() < 10 * 1024, "expected high compression, got {}", z0.len());
+        tx.write_all(&z0).await.unwrap();
+        let got0 = tokio::time::timeout(timeout, r.next_line())
+            .await
+            .expect("200 KB line must not stall waiting for more network data")
+            .unwrap()
+            .unwrap();
+        assert_eq!(got0, line0.trim_end());
+
+        // Three growing ~200 KB lines, each sent alone with no subsequent data.
+        for n in 1..=3 {
+            body.push_str(&format!("_step_{n}_extra_text"));
+            let line = format!("{{\"type\":\"snapshot\",\"data\":{{\"n\":{n},\"body\":\"{body}\"}}}}\n");
+            let z = compress_line(&mut enc, line.as_bytes());
+            tx.write_all(&z).await.unwrap();
+            let got = tokio::time::timeout(timeout, r.next_line())
+                .await
+                .unwrap_or_else(|_| panic!("growing 200 KB line {n} stalled"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(got, line.trim_end());
+        }
+    }
+
+    #[tokio::test]
+    async fn zstd_large_lines_fed_in_tiny_pieces_and_cancelled_mid_read() {
+        use tokio::io::AsyncWriteExt;
+        let (mut tx, rx) = tokio::io::duplex(256 * 1024);
+        let mut r = LineReader::new(rx, MAX_IN_LINE);
+        r.enable_zstd().unwrap();
+        let mut enc = new_test_zstd_encoder();
+
+        let body = "chunked_repetitive_json_".repeat(8500); // ~204 KB
+        let line1 = format!("{{\"type\":\"snapshot\",\"data\":{{\"n\":1,\"body\":\"{body}\"}}}}\n");
+        let z1 = compress_line(&mut enc, line1.as_bytes());
+        let split = (z1.len() / 2).max(1);
+
+        // Feed first half in tiny pieces, then cancel next_line() mid-line.
+        for chunk in z1[..split].chunks(7) {
+            tx.write_all(chunk).await.unwrap();
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), r.next_line()).await.is_err(),
+            "incomplete line should time out and cancel cleanly"
+        );
+
+        // Feed remaining bytes in tiny pieces; full 200 KB line must still arrive intact.
+        for chunk in z1[split..].chunks(7) {
+            tx.write_all(chunk).await.unwrap();
+        }
+        let got1 = tokio::time::timeout(Duration::from_secs(2), r.next_line())
+            .await
+            .expect("200 KB line after tiny chunks and cancel must not stall")
+            .unwrap()
+            .unwrap();
+        assert_eq!(got1, line1.trim_end());
+
+        // Second large line also fed in tiny pieces without any following data.
+        let line2 = format!("{{\"type\":\"snapshot\",\"data\":{{\"n\":2,\"body\":\"{body}more\"}}}}\n");
+        let z2 = compress_line(&mut enc, line2.as_bytes());
+        for chunk in z2.chunks(5) {
+            tx.write_all(chunk).await.unwrap();
+        }
+        let got2 = tokio::time::timeout(Duration::from_secs(2), r.next_line())
+            .await
+            .expect("second 200 KB line in tiny chunks must not stall")
+            .unwrap()
+            .unwrap();
+        assert_eq!(got2, line2.trim_end());
+    }
+
+    #[tokio::test]
+    async fn zstd_line_exact_multiple_of_output_buffer_then_eof() {
+        use tokio::io::AsyncWriteExt;
+        let (mut tx, rx) = tokio::io::duplex(256 * 1024);
+        let mut r = LineReader::new(rx, MAX_IN_LINE);
+        r.enable_zstd().unwrap();
+        let mut enc = new_test_zstd_encoder();
+
+        // Exact multiples of 64 KiB (and 16 KiB): 65536 bytes including '\n', then 131072 bytes including '\n'.
+        let exact_64k = format!("{}\n", "a".repeat(64 * 1024 - 1));
+        assert_eq!(exact_64k.len(), 64 * 1024);
+        let exact_128k = format!("{}\n", "b".repeat(128 * 1024 - 1));
+        assert_eq!(exact_128k.len(), 128 * 1024);
+
+        tx.write_all(&compress_line(&mut enc, exact_64k.as_bytes())).await.unwrap();
+        let g1 = tokio::time::timeout(Duration::from_secs(2), r.next_line())
+            .await
+            .expect("exact 64 KiB line must not stall")
+            .unwrap()
+            .unwrap();
+        assert_eq!(g1.len(), 64 * 1024 - 1);
+
+        tx.write_all(&compress_line(&mut enc, exact_128k.as_bytes())).await.unwrap();
+        let g2 = tokio::time::timeout(Duration::from_secs(2), r.next_line())
+            .await
+            .expect("exact 128 KiB line must not stall")
+            .unwrap()
+            .unwrap();
+        assert_eq!(g2.len(), 128 * 1024 - 1);
+
+        // Close stream right after an exact-multiple line: must return Ok(None), not a decode error.
+        drop(tx);
+        let eof = tokio::time::timeout(Duration::from_secs(2), r.next_line())
+            .await
+            .expect("EOF after exact-multiple line must not stall")
+            .unwrap();
+        assert!(eof.is_none());
     }
 }

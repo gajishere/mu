@@ -101,15 +101,15 @@ class MuCommand {
   String toString() => 'MuCommand($action, $params)';
 
   static const Set<String> _readOnly = {
-    'state', 'worker_output', 'entries_before', 'models', 'folders', 'diff_files', 'diff_file', 'tool_details', 'media',
+    'state', 'worker_output', 'entries_before', 'models', 'stage_roles', 'folders', 'diff_files', 'diff_file', 'tool_details', 'media',
   };
 
   /// Commands that act on the session they name when sent with `target:true` (cap `any_session`).
   bool get targetable => _targetable.contains(action);
   static const Set<String> _targetable = {
     'send_prompt', 'stop', 'continue', 'approve', 'answer_question', 'cancel_worker', 'compact', 'set_plan_mode',
-    'set_stage_model', 'queue_edit', 'queue_remove', 'queue_send_now', 'run_action', 'worker_output', 'entries_before',
-    'chat_to_project', 'set_mode', 'start_task', 'dismiss_task',
+    'set_stage_model', 'add_stage', 'remove_stage', 'queue_edit', 'queue_remove', 'queue_send_now', 'run_action',
+    'worker_output', 'entries_before', 'chat_to_project', 'set_mode', 'start_task', 'dismiss_task',
   };
 
   /// Actions introduced by proto 2: unsupported on a legacy desktop.
@@ -226,8 +226,11 @@ class MuCommand {
   static MuCommand entriesBefore(String id, {int limit = 40, String sessionId = ''}) =>
       MuCommand('entries_before', {'id': id, 'limit': limit.clamp(1, 40), if (sessionId.isNotEmpty) 'session_id': sessionId});
 
-  /// Read-only: `{ok, models:[{id,name,provider}], efforts:[..]}`.
+  /// Read-only: `{ok, models:[{id,name,provider,provider_name}], efforts:[..]}`.
   static MuCommand models() => const MuCommand('models');
+
+  /// Read-only: `{ok, roles:[{id,name,category,about}]}` (cap `stages`).
+  static MuCommand stageRoles() => const MuCommand('stage_roles');
 
   static MuCommand setStageModel(int stage, String modelId, String effort, {required String sessionId}) =>
       MuCommand('set_stage_model', {
@@ -235,6 +238,21 @@ class MuCommand {
         'stage': stage,
         'model_id': modelId,
         'effort': effort,
+      });
+
+  static MuCommand addStage(String role, String modelId, String effort, {required String sessionId}) =>
+      MuCommand('add_stage', {
+        'session_id': sessionId,
+        'role': role,
+        'model_id': modelId,
+        'effort': effort,
+      });
+
+  static MuCommand removeStage(int stage, String role, {required String sessionId}) =>
+      MuCommand('remove_stage', {
+        'session_id': sessionId,
+        'stage': stage,
+        'role': role,
       });
 
   /// Turning bypass OFF is always allowed from the phone (turning it on goes through [approve]).
@@ -282,4 +300,7 @@ class MuCommand {
   /// [kind]: `review|retry|execute_plan|check`.
   static MuCommand runAction(String kind, {required String sessionId}) =>
       MuCommand('run_action', {'session_id': sessionId, 'kind': kind});
+
+  /// Per-connection quiet mode (cap `watch`): when off, only urgent updates are pushed immediately.
+  static MuCommand watch(bool on) => MuCommand('watch', {'on': on});
 }

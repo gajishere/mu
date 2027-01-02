@@ -71,6 +71,8 @@ class Caps extends MuModel {
   bool get toolDetails => has('tool_details');
   bool get media => has('media');
   bool get check => has('check');
+  bool get watch => has('watch');
+  bool get stages => has('stages');
 
   @override
   List<Object?> get props => [proto, (names.toList()..sort())];
@@ -168,7 +170,17 @@ sealed class MuEntry extends MuModel {
   String get id;
   String get kind;
 
+  static final Expando<MuEntry> _parseCache = Expando<MuEntry>('mu_entry_cache');
+
   static MuEntry? parse(Map<String, dynamic> m) {
+    final cached = _parseCache[m];
+    if (cached != null) return cached;
+    final parsed = _parseUncached(m);
+    if (parsed != null) _parseCache[m] = parsed;
+    return parsed;
+  }
+
+  static MuEntry? _parseUncached(Map<String, dynamic> m) {
     switch (asStr(m['kind'])) {
       case 'prompt':
         return PromptEntry(
@@ -212,6 +224,17 @@ sealed class MuEntry extends MuModel {
   /// [prev] itself when nothing changed at all.
   static List<MuEntry> reuse(List<MuEntry> prev, List<MuEntry> next) {
     if (prev.isEmpty) return next;
+    // Fast path: when every element is already the exact same instance (e.g. via Expando cache).
+    if (prev.length == next.length) {
+      var identicalAll = true;
+      for (var i = 0; i < prev.length; i++) {
+        if (!identical(prev[i], next[i])) {
+          identicalAll = false;
+          break;
+        }
+      }
+      if (identicalAll) return prev;
+    }
     final byId = <String, MuEntry>{
       for (final e in prev)
         if (e.id.isNotEmpty) e.id: e,
@@ -221,6 +244,10 @@ sealed class MuEntry extends MuModel {
     final out = <MuEntry>[];
     for (var i = 0; i < next.length; i++) {
       final e = next[i];
+      if (i < prev.length && identical(e, prev[i])) {
+        out.add(e);
+        continue;
+      }
       MuEntry? cand;
       if (e.id.isNotEmpty) {
         cand = byId[e.id];
@@ -735,15 +762,19 @@ class StageNode extends MuModel {
 // ---------------------------------------------------------------------------
 
 class QuotaWindow extends MuModel {
-  const QuotaWindow({this.usedPct = 0, this.reset = ''});
+  const QuotaWindow({this.label = '', this.usedPct = 0, this.reset = ''});
+  final String label;
   final double usedPct;
   final String reset;
 
-  static QuotaWindow? parse(Object? v) =>
-      v is Map ? QuotaWindow(usedPct: asDouble(asMap(v)['used_pct']), reset: asStr(asMap(v)['reset'])) : null;
+  static QuotaWindow? parse(Object? v) {
+    if (v is! Map) return null;
+    final m = asMap(v);
+    return QuotaWindow(label: asStr(m['label']), usedPct: asDouble(m['used_pct']), reset: asStr(m['reset']));
+  }
 
   @override
-  List<Object?> get props => [usedPct, reset];
+  List<Object?> get props => [label, usedPct, reset];
 }
 
 class ProviderQuota extends MuModel {
@@ -766,27 +797,102 @@ class ProviderQuota extends MuModel {
   List<Object?> get props => [fiveHour, weekly, monthly, plan];
 }
 
+class QuotaEntry extends MuModel {
+  const QuotaEntry({
+    required this.id,
+    required this.name,
+    required this.provider,
+    this.plan = '',
+    this.note = '',
+    this.windows = const <QuotaWindow>[],
+  });
+  final String id, name, provider, plan, note;
+  final List<QuotaWindow> windows;
+
+  bool get hasWindows => windows.isNotEmpty;
+
+  factory QuotaEntry.parse(Map<String, dynamic> m) => QuotaEntry(
+        id: asStr(m['id']),
+        name: asStr(m['name']),
+        provider: asStr(m['provider']),
+        plan: asStr(m['plan']),
+        note: asStr(m['note']),
+        windows: [
+          for (final w in mapsOf(m['windows']))
+            if (QuotaWindow.parse(w) case final parsed?) parsed,
+        ],
+      );
+
+  @override
+  List<Object?> get props => [id, name, provider, plan, note, windows];
+}
+
 class Quotas extends MuModel {
-  const Quotas({this.claude, this.codex, this.gemini, this.grok, this.pace = const <PaceWarning>[]});
+  const Quotas({
+    this.claude,
+    this.codex,
+    this.gemini,
+    this.grok,
+    this.pace = const <PaceWarning>[],
+    this.list = const <QuotaEntry>[],
+  });
   static const Quotas none = Quotas();
   final ProviderQuota? claude, codex, gemini, grok;
   final List<PaceWarning> pace;
+  final List<QuotaEntry> list;
 
-  bool get isEmpty => claude == null && codex == null && gemini == null && grok == null;
+  bool get isEmpty => list.isEmpty && claude == null && codex == null && gemini == null && grok == null;
+
+  /// Entries to show on the Usage screen: `list` from a newer desktop, else derived from legacy fields.
+  List<QuotaEntry> get entries => list.isNotEmpty ? list : _fromLegacy(claude, codex, gemini, grok);
+
+  static List<QuotaEntry> _fromLegacy(
+    ProviderQuota? claude,
+    ProviderQuota? codex,
+    ProviderQuota? gemini,
+    ProviderQuota? grok,
+  ) {
+    QuotaEntry make(String id, String name, String provider, ProviderQuota? q) => QuotaEntry(
+          id: id,
+          name: name,
+          provider: provider,
+          plan: q?.plan ?? '',
+          windows: [
+            if (q?.fiveHour case final w?) QuotaWindow(label: '5-hour', usedPct: w.usedPct, reset: w.reset),
+            if (q?.weekly case final w?) QuotaWindow(label: 'Weekly', usedPct: w.usedPct, reset: w.reset),
+            if (q?.monthly case final w?) QuotaWindow(label: 'Monthly', usedPct: w.usedPct, reset: w.reset),
+          ],
+        );
+    return [
+      make('claude', 'Claude', 'claude', claude),
+      make('codex', 'Codex', 'openai', codex),
+      make('gemini', 'Gemini', 'gemini', gemini),
+      if (grok != null) make('grok', 'Grok', 'grok', grok),
+    ];
+  }
 
   factory Quotas.parse(Object? v) {
     final m = asMap(v);
+    final claude = ProviderQuota.parse(m['claude']);
+    final codex = ProviderQuota.parse(m['codex']);
+    final gemini = ProviderQuota.parse(m['gemini']);
+    final grok = ProviderQuota.parse(m['grok']);
+    final hasList = m['list'] is List;
+    final list = hasList
+        ? [for (final x in mapsOf(m['list'])) QuotaEntry.parse(x)]
+        : (m.isEmpty ? const <QuotaEntry>[] : _fromLegacy(claude, codex, gemini, grok));
     return Quotas(
-      claude: ProviderQuota.parse(m['claude']),
-      codex: ProviderQuota.parse(m['codex']),
-      gemini: ProviderQuota.parse(m['gemini']),
-      grok: ProviderQuota.parse(m['grok']),
+      claude: claude,
+      codex: codex,
+      gemini: gemini,
+      grok: grok,
       pace: [for (final p in mapsOf(m['pace'])) PaceWarning.parse(p)],
+      list: list,
     );
   }
 
   @override
-  List<Object?> get props => [claude, codex, gemini, grok, pace];
+  List<Object?> get props => [claude, codex, gemini, grok, pace, list];
 }
 
 class ContextInfo extends MuModel {

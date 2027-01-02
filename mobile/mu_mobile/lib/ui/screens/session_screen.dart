@@ -1,3 +1,5 @@
+import 'package:flutter/services.dart';
+
 import '../../state/connection_controller.dart';
 import '../../state/mu_core.dart';
 import '../../state/session_store.dart';
@@ -34,6 +36,12 @@ class SessionScreen extends StatefulWidget {
   /// Puts another session in this one's place: Back still leads home.
   static Future<void> swap(BuildContext context, String sessionId) => Navigator.of(context).pushReplacement(_route(sessionId));
 
+  /// Test hooks: how many times the header or dock rebuilt.
+  @visibleForTesting
+  static int debugHeaderBuilds = 0;
+  @visibleForTesting
+  static int debugDockBuilds = 0;
+
   @override
   State<SessionScreen> createState() => _SessionScreenState();
 }
@@ -42,10 +50,12 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   late final MuCore _core = CoreScope.of(context);
   late final SessionStore _store = _core.store;
   late final UiClock _clock = UiClock(_store, _core.connection);
-  late final TabController _tabs = TabController(length: 3, vsync: this);
+  late final TabController _tabs = TabController(length: 3, vsync: this, animationDuration: MuMotion.page);
   final ValueNotifier<int> _tab = ValueNotifier(ShellScope.chat);
   final Set<int> _visited = {ShellScope.chat};
   bool _opening = false, _reached = false;
+  bool _wasRunning = false;
+  String _runningSid = '';
 
   /// The latest session screen: the one it replaces is still fading out.
   static _SessionScreenState? _shown;
@@ -58,17 +68,30 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
     _tabs.addListener(() => _tab.value = _tabs.index);
     _tab.addListener(_onTab);
     _core.connection.addListener(_onConnection);
+    _store.header.addListener(_onHeader);
     _open();
   }
 
   @override
   void dispose() {
     _core.connection.removeListener(_onConnection);
+    _store.header.removeListener(_onHeader);
     _tabs.dispose();
     _tab.dispose();
     _clock.dispose();
     if (identical(_shown, this)) MuSnackAnchor.onChat = false;
     super.dispose();
+  }
+
+  void _onHeader() {
+    if (!mounted || !_ready) return;
+    final h = _store.header.value;
+    final sid = _store.sessionId;
+    if (_wasRunning && !h.running && !h.stoppedByUser && sid == _runningSid) {
+      HapticFeedback.lightImpact();
+    }
+    _wasRunning = h.running;
+    _runningSid = sid;
   }
 
   Future<void> _open() async {
@@ -85,7 +108,9 @@ class _SessionScreenState extends State<SessionScreen> with SingleTickerProvider
   }
 
   void _onTab() {
-    if (_tabs.index != _tab.value) _tabs.index = _tab.value;
+    if (_tabs.index != _tab.value) {
+      _tabs.animateTo(_tab.value, duration: MuMotion.d(context, MuMotion.page), curve: kSettle);
+    }
     if (_tab.value != ShellScope.chat) FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _visited.add(_tab.value));
   }
@@ -207,6 +232,7 @@ class _Header extends StatelessWidget {
     return ListenableBuilder(
       listenable: Listenable.merge([store.header, store.sessions]),
       builder: (context, _) {
+        SessionScreen.debugHeaderBuilds++;
         final id = ready ? store.sessionId : sessionId;
         final summary = store.sessions.value.where((s) => s.id == id).firstOrNull;
         final title = summary?.title ?? (ready ? store.header.value.title : '');
@@ -296,6 +322,7 @@ class _Dock extends StatelessWidget {
       child: ListenableBuilder(
         listenable: Listenable.merge([store.workers, store.diff, tabs]),
         builder: (context, _) {
+          SessionScreen.debugDockBuilds++;
           final failed = failedWorkers(store.workers.value);
           final live = store.workers.value.where((w) => workerLive(workerStatus(w.status))).length;
           final files = store.diff.value?.files ?? 0;
@@ -304,6 +331,7 @@ class _Dock extends StatelessWidget {
             minimum: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x1, MuSpace.x3, MuSpace.x2),
             child: TabBar(
               controller: tabs,
+              onTap: (_) => HapticFeedback.selectionClick(),
               indicator: ShapeDecoration(color: MuColors.bg3, shape: const StadiumBorder()),
               indicatorPadding: const EdgeInsets.symmetric(vertical: 4),
               // As wide as the icon and its count; the whole third of the row stays tappable.
@@ -362,7 +390,7 @@ class _IconTab extends StatelessWidget {
               Icon(icon, size: 22, semanticLabel: '$name$detail'),
               if (count > 0) ...[
                 const SizedBox(width: MuSpace.x2),
-                ExcludeSemantics(child: Text('$count', maxLines: 1)),
+                ExcludeSemantics(child: Text('$count', maxLines: 1, style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()]))),
               ],
               if (alert) const Padding(padding: EdgeInsets.only(left: 6), child: DotBadge()),
             ],

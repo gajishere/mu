@@ -106,182 +106,218 @@
       {
         "id": "mu-agent",
         "name": "mu Agent",
-        "provider": "mu"
+        "provider": "mu",
+        "provider_name": "mu Agent"
       },
       {
         "id": "opus",
         "name": "Claude Opus 5.6",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "fable",
         "name": "Claude Fable 5.2",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "sonnet",
         "name": "Claude Sonnet 5.6",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "haiku",
         "name": "Claude Haiku 5.5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-opus-5-5",
         "name": "Claude Opus 5.5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-sonnet-5-5",
         "name": "Claude Sonnet 5.5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-opus-5",
         "name": "Claude Opus 5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-sonnet-5",
         "name": "Claude Sonnet 5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-fable-5-1",
         "name": "Claude Fable 5.1",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-fable-5",
         "name": "Claude Fable 5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-opus-4-8",
         "name": "Claude Opus 4.8",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-opus-4-7",
         "name": "Claude Opus 4.7",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-opus-4-6",
         "name": "Claude Opus 4.6",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-sonnet-4-6",
         "name": "Claude Sonnet 4.6",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-opus-4-5",
         "name": "Claude Opus 4.5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "claude-haiku-4-5",
         "name": "Claude Haiku 4.5",
-        "provider": "claude"
+        "provider": "claude",
+        "provider_name": "Claude"
       },
       {
         "id": "gpt-6.2-sol",
         "name": "GPT-6.2 Sol",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-6.3-astra",
         "name": "GPT-6.3 Astra",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-6.2-astra",
         "name": "GPT-6.2 Astra",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-6.1-sol",
         "name": "GPT-6.1 Sol",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-6.1-terra",
         "name": "GPT-6.1 Terra",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-6-sol",
         "name": "GPT-6 Sol",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-6-astra",
         "name": "GPT-6 Astra",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-6-luna",
         "name": "GPT-6 Luna",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-5.6-sol",
         "name": "GPT-5.6 Sol",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-5.6-terra",
         "name": "GPT-5.6 Terra",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gpt-5.6-luna",
         "name": "GPT-5.6 Luna",
-        "provider": "codex"
+        "provider": "codex",
+        "provider_name": "Codex"
       },
       {
         "id": "gemini-4-neon",
         "name": "Gemini 4 Neon",
-        "provider": "gemini"
+        "provider": "gemini",
+        "provider_name": "Gemini"
       },
       {
         "id": "gemini-4-carbon",
         "name": "Gemini 4 Carbon",
-        "provider": "gemini"
+        "provider": "gemini",
+        "provider_name": "Gemini"
       },
       {
         "id": "gemini-4-hydrogen",
         "name": "Gemini 4 Hydrogen",
-        "provider": "gemini"
+        "provider": "gemini",
+        "provider_name": "Gemini"
       },
       {
         "id": "gemini-3.5-flash-lite",
         "name": "Gemini 3.5 Flash-Lite",
-        "provider": "gemini"
+        "provider": "gemini",
+        "provider_name": "Gemini"
       },
       {
         "id": "gemini-2.0-flash",
         "name": "Gemini 2.0 Flash",
-        "provider": "gemini"
+        "provider": "gemini",
+        "provider_name": "Gemini"
       },
       {
         "id": "gemini-2.0-flash-lite",
         "name": "Gemini 2.0 Flash-Lite",
-        "provider": "gemini"
+        "provider": "gemini",
+        "provider_name": "Gemini"
       },
       {
         "id": "grok-4.6",
         "name": "Grok 4.6",
-        "provider": "grok"
+        "provider": "grok",
+        "provider_name": "Grok"
       },
       {
         "id": "grok-4.5",
         "name": "Grok 4.5",
-        "provider": "grok"
+        "provider": "grok",
+        "provider_name": "Grok"
       }
     ],
     "ok": true
@@ -459,7 +495,9 @@
         "tasks",
         "tool_details",
         "media",
-        "check"
+        "check",
+        "watch",
+        "stages"
       ],
       "desktop_session_id": "sess-idle",
       "needs_you": [],
@@ -468,7 +506,33 @@
       "quotas": {
         "claude": null,
         "codex": null,
-        "gemini": null
+        "gemini": null,
+        "list": [
+          {
+            "id": "claude",
+            "name": "Claude",
+            "note": null,
+            "plan": null,
+            "provider": "claude",
+            "windows": []
+          },
+          {
+            "id": "codex",
+            "name": "Codex",
+            "note": null,
+            "plan": null,
+            "provider": "codex",
+            "windows": []
+          },
+          {
+            "id": "gemini",
+            "name": "Gemini",
+            "note": null,
+            "plan": null,
+            "provider": "gemini",
+            "windows": []
+          }
+        ]
       },
       "reviewing": false,
       "running": false,
@@ -562,7 +626,8 @@
     "model": {
       "id": "mu-agent",
       "name": "mu Agent",
-      "provider": "mu"
+      "provider": "mu",
+      "provider_name": "mu Agent"
     },
     "ok": true,
     "stage": 0
@@ -572,7 +637,8 @@
     "model": {
       "id": "sonnet",
       "name": "Claude Sonnet 5.6",
-      "provider": "claude"
+      "provider": "claude",
+      "provider_name": "Claude"
     },
     "ok": true,
     "stage": 0
@@ -592,6 +658,65 @@
   "set_stage_model_unknown_model": {
     "error": "unknown_model",
     "ok": false
+  },
+  "stage_roles": {
+    "ok": true,
+    "roles": [
+      {
+        "about": "Plans the steps before any code is changed.",
+        "category": "Think",
+        "id": "planner",
+        "name": "Planner"
+      },
+      {
+        "about": "Gives a second opinion on a plan before work starts.",
+        "category": "Think",
+        "id": "plan-second-opinion",
+        "name": "Plan 2nd Opinion"
+      },
+      {
+        "about": "Quickly finds the right files and places in the project.",
+        "category": "Look",
+        "id": "scout",
+        "name": "Scout"
+      },
+      {
+        "about": "Looks up background information across the project and the web.",
+        "category": "Look",
+        "id": "researcher",
+        "name": "Researcher"
+      },
+      {
+        "about": "Writes and changes the code the lead asks for.",
+        "category": "Do",
+        "id": "worker",
+        "name": "Worker"
+      },
+      {
+        "about": "Reviews code changes to catch bugs and missed details.",
+        "category": "Check",
+        "id": "diff-reviewer",
+        "name": "Diff Reviewer"
+      },
+      {
+        "about": "Checks the look and layout of screens for visual problems.",
+        "category": "Check",
+        "id": "visual-checker",
+        "name": "Visual Checker"
+      },
+      {
+        "about": "Tests the app live in a browser to make sure it works.",
+        "category": "Check",
+        "id": "browser-verifier",
+        "name": "Browser Verifier"
+      },
+      {
+        "about": "Takes a fresh look at a stubborn bug.",
+        "category": "Check",
+        "id": "bug-second-opinion",
+        "name": "Bug 2nd Opinion"
+      }
+    ]
   },
   "state": "see snapshot_*.json (the reply is the snapshot itself)",
   "stop_ok": {

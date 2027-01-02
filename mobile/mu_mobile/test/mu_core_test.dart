@@ -39,10 +39,16 @@ class _LogTickets extends MemoryTicketStore {
   }
 }
 
+class _TrafficFakeTransport extends FakeTransport implements TrafficStatsProvider {
+  int bytes = 0;
+  @override
+  int bytesUsed() => bytes;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  late FakeTransport tr;
+  late _TrafficFakeTransport tr;
   late FakeScheduler sched;
   late _LogBackend be;
   late List<String> log;
@@ -52,7 +58,7 @@ void main() {
 
   MuCore build({String? launch, String? ticket = 'T', bool stay = false}) {
     log = [];
-    tr = FakeTransport();
+    tr = _TrafficFakeTransport();
     sched = FakeScheduler();
     be = _LogBackend(log)..launch = launch;
     final tickets = _LogTickets(log, ticket: ticket)..stayConnected = stay;
@@ -61,6 +67,7 @@ void main() {
       transport: tr,
       store: store,
       tickets: tickets,
+      scheduler: sched,
       connection: ConnectionController(
         transport: tr,
         tickets: tickets,
@@ -207,5 +214,97 @@ void main() {
     await settle();
     core.dispose(); // idempotent
     expect(tr.disconnectCalls, 0); // dispose does not talk to the desktop
+  });
+
+  test('quiet mode sends watch off on hide, watch on on resume, and watch off on reconnect while hidden', () async {
+    core = build(stay: true);
+    await core.start();
+    // Desktop without watch cap: never sends watch.
+    tr.emit(const WelcomeEvent(host: 'Old', caps: Caps(proto: 2, names: {'ctx'})));
+    await settle();
+    core.didChangeAppLifecycleState(AppLifecycleState.paused);
+    core.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    expect(tr.sentOf('watch'), isEmpty);
+
+    // Desktop with watch cap: sends watch off on pause, watch on on resume.
+    tr.emit(const WelcomeEvent(host: 'New', caps: Caps(proto: 2, names: {'ctx', 'watch'})));
+    await settle();
+    core.didChangeAppLifecycleState(AppLifecycleState.paused);
+    expect(tr.sentOf('watch').map((c) => c.params['on']).toList(), [false]);
+
+    // Reconnect while still hidden: sends watch off again.
+    tr.emit(const WelcomeEvent(host: 'New', caps: Caps(proto: 2, names: {'ctx', 'watch'})));
+    await settle();
+    expect(tr.sentOf('watch').map((c) => c.params['on']).toList(), [false, false]);
+
+    // Resume: sends watch on.
+    core.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    expect(tr.sentOf('watch').map((c) => c.params['on']).toList(), [false, false, true]);
+  });
+
+  test('monthly data usage accumulates, throttles saves to 1 min, saves on hide, and resets each month', () async {
+    core = build();
+    final now = sched.now();
+    final mKey = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    await core.tickets.saveText(MuCore.prefDataUsage, '$mKey 1000');
+    await core.start();
+    expect(core.dataUsedThisMonth.value, 1000);
+
+    tr.bytes = 500;
+    core.refreshDataUsage();
+    expect(core.dataUsedThisMonth.value, 1500);
+    expect(await core.tickets.loadText(MuCore.prefDataUsage), '$mKey 1500');
+
+    // Within 1 minute: updates memory, does not rewrite storage yet.
+    tr.bytes = 2500;
+    sched.advance(const Duration(seconds: 20));
+    core.refreshDataUsage();
+    expect(core.dataUsedThisMonth.value, 3500);
+    expect(await core.tickets.loadText(MuCore.prefDataUsage), '$mKey 1500');
+
+    // Hide forces an immediate save.
+    core.didChangeAppLifecycleState(AppLifecycleState.paused);
+    expect(await core.tickets.loadText(MuCore.prefDataUsage), '$mKey 3500');
+
+    // Advance into next calendar month: counter resets.
+    sched.advance(const Duration(days: 35));
+    tr.bytes = 2700;
+    core.refreshDataUsage(forceSave: true);
+    expect(core.dataUsedThisMonth.value, 200);
+    expect(MuCore.formatDataUsage(13002342), '12.4 MB');
+  });
+
+  test('snapshots refresh and periodically persist data usage in background without Settings open', () async {
+    core = build(stay: true);
+    final now = sched.now();
+    final mKey = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    await core.tickets.saveText(MuCore.prefDataUsage, '$mKey 100');
+    await core.start();
+    tr.handshake(snapshot: proto2Snapshot());
+    await settle();
+
+    // Hide the app (Stay connected keeps snapshots arriving in background).
+    core.didChangeAppLifecycleState(AppLifecycleState.paused);
+    tr.bytes = 400;
+    tr.emitSnapshot(proto2Snapshot(attentionSeq: 2));
+    await settle();
+    expect(core.dataUsedThisMonth.value, 500);
+    expect(await core.tickets.loadText(MuCore.prefDataUsage), '$mKey 500');
+
+    // Snapshot 20s later updates memory but does not rewrite storage yet.
+    sched.advance(const Duration(seconds: 20));
+    tr.bytes = 900;
+    tr.emitSnapshot(proto2Snapshot(attentionSeq: 3));
+    await settle();
+    expect(core.dataUsedThisMonth.value, 1000);
+    expect(await core.tickets.loadText(MuCore.prefDataUsage), '$mKey 500');
+
+    // Snapshot >1 min after last save persists automatically.
+    sched.advance(const Duration(seconds: 45));
+    tr.bytes = 1200;
+    tr.emitSnapshot(proto2Snapshot(attentionSeq: 4));
+    await settle();
+    expect(core.dataUsedThisMonth.value, 1300);
+    expect(await core.tickets.loadText(MuCore.prefDataUsage), '$mKey 1300');
   });
 }

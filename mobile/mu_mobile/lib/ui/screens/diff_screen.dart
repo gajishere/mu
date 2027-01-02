@@ -101,6 +101,8 @@ class _Line extends StatelessWidget {
   const _Line(this.line);
   final DiffLine line;
 
+  static const int _maxHangChars = 12;
+
   @override
   Widget build(BuildContext context) {
     final (fill, color, sign, spoken) = switch (line.kind) {
@@ -109,6 +111,18 @@ class _Line extends StatelessWidget {
       DiffLineKind.removed => (MuColors.dangerSoft, MuColors.ink1, '\u2212', 'Removed: '),
       DiffLineKind.context => (null, MuColors.ink2, '', ''),
     };
+    final style = MuText.monoSmall.copyWith(color: color);
+    var indentLen = 0;
+    if (line.kind != DiffLineKind.header) {
+      while (indentLen < line.text.length &&
+          indentLen < _maxHangChars &&
+          (line.text.codeUnitAt(indentLen) == 0x20 || line.text.codeUnitAt(indentLen) == 0x09)) {
+        indentLen++;
+      }
+      if (indentLen == line.text.length) indentLen = 0;
+    }
+    final indent = indentLen > 0 ? line.text.substring(0, indentLen) : '';
+    final body = indentLen > 0 ? line.text.substring(indentLen) : line.text;
     return Container(
       color: fill,
       padding: const EdgeInsets.fromLTRB(MuSpace.x2, 1, MuSpace.x3, 1),
@@ -117,14 +131,18 @@ class _Line extends StatelessWidget {
         children: [
           SelectionContainer.disabled(
             child: SizedBox(
-              width: MediaQuery.textScalerOf(context).scale(14),
+              width: MediaQuery.textScalerOf(context).scale(16),
               child: ExcludeSemantics(
                 child: Text(sign, style: MuText.monoSmall.copyWith(color: line.kind == DiffLineKind.added ? MuColors.added : MuColors.danger)),
               ),
             ),
           ),
+          if (indent.isNotEmpty)
+            ExcludeSemantics(
+              child: Text(indent, style: style),
+            ),
           Expanded(
-            child: Text(line.text, semanticsLabel: '$spoken${line.text}', style: MuText.monoSmall.copyWith(color: color)),
+            child: Text(body, semanticsLabel: '$spoken${line.text}', style: style),
           ),
         ],
       ),

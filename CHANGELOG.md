@@ -2,6 +2,22 @@
 
 All notable changes to mu are listed here. Versions follow [semantic versioning](https://semver.org).
 
+## 0.7.3 (2027-01-02)
+
+Comes with **mu Mobile 0.6.0**.
+
+### New
+- **Add and remove helper models from your phone.** Pick a role and model in mu Mobile's Models screen, or remove a helper between runs.
+- **Usage limits on your phone now cover OpenCode Go and future providers** automatically, without needing an app update.
+- mu Agent's own answers show their length and speed.
+
+### Better
+- **mu Mobile uses far less data and battery.** Snapshots are compressed over the link, background updates wait unless something needs you, and Settings shows this month's data use.
+- **Smoother chat on the phone.** Replies flow in smoothly, Send and Stop share one button, Queue and Send now stay visible while a run is active, and phones with high-refresh displays run up to 120 Hz.
+
+### Fixed
+- **mu Agent's own answers on the phone** show mu's logo and no effort level.
+
 ## 0.7.2 (2027-01-02)
 
 ### New

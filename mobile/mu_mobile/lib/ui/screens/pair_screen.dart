@@ -189,17 +189,8 @@ class _PairScreenState extends State<PairScreen> {
                               const SizedBox(height: MuSpace.x2),
                               MuButton(label: 'Connect with ticket', expand: true, onPressed: busy ? null : _submitPaste),
                             ],
-                            const SizedBox(height: MuSpace.x6),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.lock_outline_rounded, size: MuIcon.sm, color: MuColors.ok),
-                                const SizedBox(width: MuSpace.x2),
-                                Flexible(child: Text('End-to-end encrypted', style: MuText.caption)),
-                              ],
-                            ),
                             if (conn.hasTicket) ...[
-                              const SizedBox(height: MuSpace.x4),
+                              const SizedBox(height: MuSpace.x2),
                               MuButton(
                                 label: 'Forget this desktop',
                                 icon: Icons.delete_outline_rounded,
@@ -211,6 +202,15 @@ class _PairScreenState extends State<PairScreen> {
                                 },
                               ),
                             ],
+                            const SizedBox(height: MuSpace.x6),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.lock_outline_rounded, size: MuIcon.sm, color: MuColors.ok),
+                                const SizedBox(width: MuSpace.x2),
+                                Flexible(child: Text('End-to-end encrypted', style: MuText.caption)),
+                              ],
+                            ),
                           ],
                         ),
                       ),

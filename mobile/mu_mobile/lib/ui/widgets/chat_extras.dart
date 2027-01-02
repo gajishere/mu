@@ -79,7 +79,7 @@ class SuggestedReply extends StatelessWidget {
             radius: 99,
             semanticLabel: 'Suggested reply: $text',
             onTap: onUse,
-            minSize: const Size(48, 40),
+            minSize: const Size(48, 48),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
               decoration: BoxDecoration(borderRadius: BorderRadius.circular(20), border: Border.all(color: MuColors.lineStrong)),

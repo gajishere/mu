@@ -635,6 +635,10 @@ pub(super) struct RemoteSnapshotTracker {
     attention: Attention,
     /// Per-session state seen on the previous observation (attention diffing).
     seen: HashMap<String, SeenSession>,
+    /// Hash of attention-worthy state (attention.seq, approvals, questions, needs_you, running
+    /// sessions) and a monotonic counter bumped whenever it changes. Drives quiet mode.
+    last_urgent_hash: u64,
+    urgent_seq: u64,
 }
 
 /// What the attention observer remembers about one session.
@@ -720,6 +724,10 @@ impl RemoteSnapshotTracker {
 
     pub(super) fn attention(&self) -> &Attention {
         &self.attention
+    }
+
+    pub(super) fn urgent_seq(&self) -> u64 {
+        self.urgent_seq
     }
 
     /// Diffs every session against the previous call and records approval / question /
@@ -883,7 +891,7 @@ impl RemoteSnapshotTracker {
         let payload = serialize_remote_state_snapshot_json_ctx(
             sessions,
             active,
-            is_running,
+            &is_running,
             reviewing,
             pending_approval_queued,
             pending_q,
@@ -921,8 +929,54 @@ impl RemoteSnapshotTracker {
         self.last_snapshot_hash = key;
         self.last_countdown_hash = countdowns;
         self.last_snapshot_at = Some(now);
+        let urgent_hash = compute_urgent_hash(
+            self.attention.seq,
+            sessions,
+            active,
+            &is_running,
+            pending_approval_queued,
+            pending_q,
+            ctx,
+        );
+        if urgent_hash != self.last_urgent_hash {
+            self.last_urgent_hash = urgent_hash;
+            self.urgent_seq = self.urgent_seq.wrapping_add(1);
+        }
         Some(payload)
     }
+}
+
+/// Computes a small hash over attention-worthy state (without parsing JSON) so quiet-mode phones
+/// receive snapshots immediately when anything needs attention or a run starts/ends.
+fn compute_urgent_hash(
+    attention_seq: u64,
+    sessions: &[Session],
+    active: &Session,
+    is_running: &impl Fn(&str) -> bool,
+    pending_approval_queued: usize,
+    pending_q: Option<&PendingQuestion>,
+    ctx: &RemoteSnapshotCtx<'_>,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    attention_seq.hash(&mut h);
+    ctx.needs_you.hash(&mut h);
+    pending_approval_queued.hash(&mut h);
+    if let Some(q) = pending_q {
+        q.id.hash(&mut h);
+        q.active_idx.hash(&mut h);
+        q.items.len().hash(&mut h);
+    }
+    active.id.hash(&mut h);
+    is_running(&active.id).hash(&mut h);
+    active.pending_approval.as_ref().map(|a| a.id.as_str()).hash(&mut h);
+    sessions.len().hash(&mut h);
+    for s in sessions {
+        s.id.hash(&mut h);
+        is_running(&s.id).hash(&mut h);
+        s.pending_approval.as_ref().map(|a| a.id.as_str()).hash(&mut h);
+        (ctx.question_of)(&s.id).is_some().hash(&mut h);
+    }
+    h.finish()
 }
 
 /// Hashes a snapshot as (everything else, the limits' `reset` texts, which change every minute).
@@ -1122,7 +1176,7 @@ pub(super) fn entry_wire(e: &FlightEntry) -> EntryWire<'_> {
                 role,
                 model: &model.display_name,
                 provider: model.provider.cli_label(),
-                effort: effort.label(),
+                effort: if crate::mu_agent::is_own_turn(id) { "" } else { effort.label() },
                 body: match body {
                     std::borrow::Cow::Borrowed(b) => tail_str(b, REMOTE_BODY_CAP).into(),
                     std::borrow::Cow::Owned(b) => tail_str(&b, REMOTE_BODY_CAP).to_string().into(),
@@ -1314,6 +1368,24 @@ struct ProviderQuotaWire<'a> {
 }
 
 #[derive(Serialize)]
+struct QuotaListWindowWire {
+    label: &'static str,
+    used_pct: f32,
+    /// Must remain the LAST key of this object so `split_countdowns` skips only the countdown.
+    reset: Option<String>,
+}
+
+#[derive(Serialize)]
+struct QuotaListItemWire<'a> {
+    id: &'static str,
+    name: &'static str,
+    provider: &'static str,
+    plan: Option<&'a str>,
+    note: Option<&'static str>,
+    windows: Vec<QuotaListWindowWire>,
+}
+
+#[derive(Serialize)]
 struct QuotasWire<'a> {
     claude: Option<ProviderQuotaWire<'a>>,
     codex: Option<ProviderQuotaWire<'a>>,
@@ -1323,6 +1395,7 @@ struct QuotasWire<'a> {
     grok: Option<ProviderQuotaWire<'a>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pace: Vec<PaceWire>,
+    list: Vec<QuotaListItemWire<'a>>,
 }
 
 /// A limit that runs out before it resets. `reset` must stay before `runs_out`: `split_countdowns`
@@ -1512,22 +1585,63 @@ pub(super) fn serialize_remote_state_snapshot_json_ctx(
         check: ctx.check,
     };
 
-    // The same alerts the usage card shows (see `render_usage_limits_card`).
+    // The same alerts and provider list the usage card shows (see `render_usage_limits_card`).
     let now = chrono::Local::now();
-    let pace = [
-        (Provider::Anthropic, "Claude"),
-        (Provider::OpenAI, "Codex"),
-        (Provider::Google, "Gemini"),
-        (Provider::XAi, "Grok"),
-        (Provider::OpenCode, "OpenCode"),
-    ]
-    .into_iter()
-    .filter(|(p, _)| !(gemini_on_ultra && *p == Provider::Google))
-    .filter_map(|(p, name)| {
-        let a = quotas.get(p)?.pace_alert(now)?;
-        Some(PaceWire { name, limit: a.limit, reset: a.resets, runs_out: a.runs_out })
-    })
-    .collect();
+    let pace = crate::quota::METERED_PROVIDERS
+        .iter()
+        .copied()
+        .filter(|(p, _)| !(gemini_on_ultra && *p == Provider::Google))
+        .filter_map(|(p, name)| {
+            let a = quotas.get(p)?.pace_alert(now)?;
+            Some(PaceWire { name, limit: a.limit, reset: a.resets, runs_out: a.runs_out })
+        })
+        .collect();
+
+    let list = crate::quota::METERED_PROVIDERS
+        .iter()
+        .copied()
+        .filter(|&(p, _)| quotas.is_visible_in_usage(p))
+        .map(|(p, name)| {
+            let id = p.cli_label();
+            if gemini_on_ultra && p == Provider::Google {
+                return QuotaListItemWire {
+                    id,
+                    name,
+                    provider: id,
+                    plan: None,
+                    note: Some(crate::quota::GEMINI_ULTRA_NOTE),
+                    windows: Vec::new(),
+                };
+            }
+            let q = quotas.get(p);
+            let windows = match q {
+                Some(q) => [
+                    ("5-hour", q.five_hour.as_ref()),
+                    ("Weekly", q.weekly.as_ref()),
+                    ("Monthly", q.monthly.as_ref()),
+                ]
+                .into_iter()
+                .filter_map(|(label, w)| {
+                    let w = w?.unexpired()?;
+                    Some(QuotaListWindowWire {
+                        label,
+                        used_pct: w.used_pct.round(),
+                        reset: w.reset_countdown(),
+                    })
+                })
+                .collect(),
+                None => Vec::new(),
+            };
+            QuotaListItemWire {
+                id,
+                name,
+                provider: id,
+                plan: q.and_then(|x| x.plan_label.as_deref()),
+                note: None,
+                windows,
+            }
+        })
+        .collect();
 
     let map_quota = |p: Provider| -> Option<ProviderQuotaWire<'_>> {
         quotas.get(p).map(|q| ProviderQuotaWire {
@@ -1556,6 +1670,7 @@ pub(super) fn serialize_remote_state_snapshot_json_ctx(
         },
         grok: map_quota(Provider::XAi),
         pace,
+        list,
     };
 
     let active_sid_json = serde_json::to_string(active_sid).unwrap_or_else(|_| "\"\"".into());
@@ -2016,6 +2131,9 @@ mod tests {
         for k in ["proto", "caps", "server_now_ms", "bypass", "attention", "desktop_session_id", "needs_you"] {
             o.remove(k);
         }
+        if let Some(q) = o.get_mut("quotas").and_then(|q| q.as_object_mut()) {
+            q.remove("list");
+        }
         for s in o["sessions"].as_array_mut().unwrap() {
             let m = s.as_object_mut().unwrap();
             for k in ["status", "pinned", "archived", "needs_input", "chat", "mode"] {
@@ -2146,7 +2264,7 @@ mod tests {
                         "role": role,
                         "model": model.display_name,
                         "provider": model.provider.cli_label(),
-                        "effort": effort.label(),
+                        "effort": if crate::mu_agent::is_own_turn(id) { "" } else { effort.label() },
                         "body": body,
                         "duration": duration_label,
                         "tokens": tokens.compact_label(),
@@ -2529,6 +2647,8 @@ mod tests {
             *thought_text = "reasoning".into();
             *thinking_ms = 250;
         }
+        s1.entries.push(make_turn("mu-agent-1", "quick answer", false));
+        s1.entries.push(make_turn("t-normal", "normal answer", false));
         s1.entries.push(FlightEntry::SystemNote {
             text: "Done".into(),
             is_error: false,
@@ -2608,6 +2728,12 @@ mod tests {
         // additive proto-2 fields are removed.
         strip_proto2_fields(&mut fast_val);
         assert_eq!(baseline, fast_val);
+
+        let entries = fast_val["active_session"]["entries"].as_array().unwrap();
+        let own = entries.iter().find(|e| e["id"] == "mu-agent-1").unwrap();
+        let normal = entries.iter().find(|e| e["id"] == "t-normal").unwrap();
+        assert_eq!(own["effort"], "");
+        assert_eq!(normal["effort"], "Med");
 
         // Cached sessions summary produces identical JSON on subsequent call.
         let fast_json_cached = serialize_remote_state_snapshot_json(
@@ -2775,18 +2901,97 @@ mod tests {
             let window = |at| Some(QuotaWindow { used_pct, resets_at_unix: Some(at - secs) });
             let quotas = ProviderQuotas {
                 anthropic: Some(ProviderQuota { five_hour: window(start), weekly: window(start + 7200), ..ProviderQuota::default() }),
+                opencode: Some(ProviderQuota { five_hour: window(start + 3600), ..ProviderQuota::default() }),
                 ..ProviderQuotas::default()
             };
             tracker.maybe_build_push_payload(
                 &sessions, &sessions[0], |_| false, false, 0, None, &quotas, false, &peers, t0 + Duration::from_secs(secs as u64),
             )
         };
-        assert!(push(0, 20.0).unwrap().contains("\"reset\":\"2h\""));
-        // The text changed after half a minute, but that alone is not worth a snapshot yet.
+        let first = push(0, 20.0).unwrap();
+        assert!(first.contains("\"reset\":\"2h\""));
+        assert!(first.contains("\"label\":\"5-hour\",\"used_pct\":20.0,\"reset\":\"3h\"}"));
+        // The text changed after half a minute, but that alone is not worth a snapshot yet (including quotas.list).
         assert_eq!(push(40, 20.0).as_deref(), Some(""));
         assert!(push(61, 20.0).unwrap().contains("\"reset\":\"1h 59m\""));
         assert_eq!(push(100, 20.0).as_deref(), Some(""));
         assert!(push(106, 21.0).unwrap().contains("\"used_pct\":21"));
+    }
+
+    #[test]
+    fn quotas_list_follows_desktop_visibility_rules_and_gemini_ultra_note() {
+        let sessions = vec![make_session("s1", 1)];
+        let future = chrono::Utc::now().timestamp() + 3600;
+        let past = chrono::Utc::now().timestamp() - 3600;
+        let win = |pct, ts| Some(QuotaWindow { used_pct: pct, resets_at_unix: Some(ts) });
+        let quotas = ProviderQuotas {
+            anthropic: Some(ProviderQuota {
+                five_hour: win(42.0, future),
+                weekly: win(80.0, future + 86400),
+                plan_label: Some("Max".into()),
+                ..ProviderQuota::default()
+            }),
+            openai: None,
+            google: Some(ProviderQuota {
+                five_hour: win(55.0, future),
+                ..ProviderQuota::default()
+            }),
+            // Grok without weekly/monthly is hidden.
+            xai: Some(ProviderQuota {
+                five_hour: win(10.0, future),
+                ..ProviderQuota::default()
+            }),
+            // OpenCode with only an expired window is hidden.
+            opencode: Some(ProviderQuota {
+                five_hour: win(15.0, past),
+                ..ProviderQuota::default()
+            }),
+        };
+        let mut cache = None;
+        let raw = serialize_remote_state_snapshot_json(
+            &sessions, &sessions[0], |_| false, false, 0, None, &quotas, true, &mut cache, true,
+        );
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let list = v["quotas"]["list"].as_array().unwrap();
+        let ids: Vec<&str> = list.iter().map(|x| x["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["claude", "codex", "gemini"]);
+        assert_eq!(list[0]["name"], "Claude");
+        assert_eq!(list[0]["plan"], "Max");
+        assert_eq!(list[0]["windows"][0]["label"], "5-hour");
+        assert_eq!(list[0]["windows"][1]["label"], "Weekly");
+        assert_eq!(list[2]["note"], crate::quota::GEMINI_ULTRA_NOTE);
+        assert_eq!(list[2]["windows"].as_array().unwrap().len(), 0);
+        // Old fields stay intact.
+        assert_eq!(v["quotas"]["claude"]["five_hour"]["used_pct"], 42.0);
+        assert!(v["quotas"]["gemini"].is_null());
+
+        // With metered Grok and unexpired OpenCode, both appear in order.
+        let quotas2 = ProviderQuotas {
+            xai: Some(ProviderQuota {
+                monthly: win(37.0, future + 86400),
+                plan_label: Some("SuperGrok".into()),
+                ..ProviderQuota::default()
+            }),
+            opencode: Some(ProviderQuota {
+                five_hour: win(12.0, future),
+                weekly: win(34.0, future + 86400),
+                monthly: win(56.0, future + 86400 * 10),
+                plan_label: Some("Go".into()),
+                ..ProviderQuota::default()
+            }),
+            ..quotas
+        };
+        let raw2 = serialize_remote_state_snapshot_json(
+            &sessions, &sessions[0], |_| false, false, 0, None, &quotas2, false, &mut cache, false,
+        );
+        let v2: serde_json::Value = serde_json::from_str(&raw2).unwrap();
+        let list2 = v2["quotas"]["list"].as_array().unwrap();
+        let ids2: Vec<&str> = list2.iter().map(|x| x["id"].as_str().unwrap()).collect();
+        assert_eq!(ids2, vec!["claude", "codex", "gemini", "grok", "opencode"]);
+        assert_eq!(list2[3]["windows"][0]["label"], "Monthly");
+        assert_eq!(list2[4]["name"], "OpenCode");
+        assert_eq!(list2[4]["windows"].as_array().unwrap().len(), 3);
+        assert_eq!(list2[4]["windows"][2]["label"], "Monthly");
     }
 
     #[test]

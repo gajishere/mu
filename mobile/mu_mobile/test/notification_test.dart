@@ -145,6 +145,16 @@ void main() {
       expect(a.notificationId, b.notificationId);
       expect(a.notificationId, isNonNegative);
     });
+
+    test('strips markdown marks from preview body while keeping single _ and *', () {
+      final p = NotificationPolicy();
+      p.evaluate(snap(p2(seq: 1)), appInForeground: false);
+      final m = p2(seq: 2, kind: 'done');
+      (m['attention'] as Map<String, dynamic>)['text'] =
+          '# Holding North of the Bell\n> **Done** __ok__ `foo_bar.dart` (*.rs)';
+      final ev = p.evaluate(snap(m), appInForeground: false).single;
+      expect(ev.body, 'Holding North of the Bell Done ok foo_bar.dart (*.rs)');
+    });
   });
 
   group('NotificationPolicy on a legacy desktop', () {

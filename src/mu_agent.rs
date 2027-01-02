@@ -787,29 +787,33 @@ pub async fn answer_or_look_up(
     question: &str,
     search: Search,
     mut show: impl FnMut(Option<&str>),
-) -> (Quick, bool) {
+) -> (Quick, bool, crate::local_ai::StreamStats) {
     let mut unsure = None;
     if !search.at_once {
         let mut wrote = false;
-        let first = quick_answer(server, model, messages.clone(), |piece| {
+        let (first, stats) = quick_answer_stats(server, model, messages.clone(), |piece| {
             wrote = true;
             show(Some(piece));
         })
         .await;
         if !searches_instead(&first, search, wrote, &mut show) {
-            return (first, false);
+            return (first, false, stats);
         }
         unsure = Some(first);
     }
     match crate::local_ai::web::search(question).await {
         Ok(results) => {
             let messages = lookup_messages(&model_name(model), question, &results);
-            (quick_answer(server, model, messages, |piece| show(Some(piece))).await, true)
+            let (end, stats) = quick_answer_stats(server, model, messages, |piece| show(Some(piece))).await;
+            (end, true, stats)
         }
         // A small question that was never asked is asked now, as without a search.
-        Err(_) if search.at_once && !search.was_work => (quick_answer(server, model, messages, |piece| show(Some(piece))).await, false),
+        Err(_) if search.at_once && !search.was_work => {
+            let (end, stats) = quick_answer_stats(server, model, messages, |piece| show(Some(piece))).await;
+            (end, false, stats)
+        }
         // Nothing found: hand over, as without a search.
-        Err(why) => (unsure.unwrap_or(Quick::HandOver(why)), false),
+        Err(why) => (unsure.unwrap_or(Quick::HandOver(why)), false, Default::default()),
     }
 }
 
@@ -822,12 +826,22 @@ async fn asked_again<T, E, A: Future<Output = Result<T, E>>, B: Future<Output = 
 }
 
 /// One answer, streamed. `show` gets the text as it comes, never any of the hand-over word.
+#[allow(dead_code)] // used by live tests
 pub async fn quick_answer(
     server: &LocalServer,
     model: &LocalModel,
     messages: Value,
     show: impl FnMut(&str),
 ) -> Quick {
+    quick_answer_stats(server, model, messages, show).await.0
+}
+
+async fn quick_answer_stats(
+    server: &LocalServer,
+    model: &LocalModel,
+    messages: Value,
+    show: impl FnMut(&str),
+) -> (Quick, crate::local_ai::StreamStats) {
     let (first_tx, first_rx) = tokio::sync::oneshot::channel::<()>();
     let first_tx = Mutex::new(Some(first_tx));
     // What has arrived, whether it may be shown, how much of it was, and where it goes.
@@ -873,21 +887,21 @@ pub async fn quick_answer(
             done = &mut stream => done,
             late = tokio::time::timeout(FIRST_WORD_WAIT, first_rx) => match late {
                 Ok(_) => stream.await,
-                Err(_) => return Quick::HandOver("the local model took too long".into()),
+                Err(_) => return (Quick::HandOver("the local model took too long".into()), Default::default()),
             },
         }
     };
     match answer {
-        Ok(text) if text.trim().is_empty() => Quick::HandOver("the local model gave no answer".into()),
-        Ok(text) if hands_over(&text) => Quick::HandOver(NOT_SURE.into()),
-        Ok(text) => {
+        Ok((text, _)) if text.trim().is_empty() => (Quick::HandOver("the local model gave no answer".into()), Default::default()),
+        Ok((text, _)) if hands_over(&text) => (Quick::HandOver(NOT_SURE.into()), Default::default()),
+        Ok((text, stats)) => {
             let (_, _, shown, show) = &mut *lock();
             if *shown < text.len() {
                 show(&text[*shown..]);
             }
-            Quick::Answered(text.trim().to_string())
+            (Quick::Answered(text.trim().to_string()), stats)
         }
-        Err(e) => Quick::HandOver(format!("the local model couldn't answer: {e}")),
+        Err(e) => (Quick::HandOver(format!("the local model couldn't answer: {e}")), Default::default()),
     }
 }
 

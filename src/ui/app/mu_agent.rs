@@ -489,11 +489,16 @@ impl MuApp {
                     return;
                 }
             }
-            let (end, looked) = work.await.unwrap_or_else(|_| (agent::Quick::HandOver("the local model stopped".into()), false));
+            let (end, looked, stats) = work
+                .await
+                .unwrap_or_else(|_| (agent::Quick::HandOver("the local model stopped".into()), false, Default::default()));
             let _ = weak.update(cx, |this, cx| match end {
                 agent::Quick::Answered(_) => {
                     if looked || search.today {
                         this.say_why(&sid, &turn, agent::quick_why(looked, search.today));
+                    }
+                    if let Some(sess) = this.session_by_id_mut(&sid) {
+                        apply_mu_turn_stats(&mut sess.entries, &turn, stats);
                     }
                     this.name_from_quick(&sid, &question);
                     this.write_mu_turn(&sid, &turn, "", true, cx)
@@ -1098,6 +1103,18 @@ fn user_messages(entries: &[FlightEntry]) -> Vec<String> {
     out
 }
 
+/// Sets the token counts and speed on a finished quick turn of mu Agent's own.
+fn apply_mu_turn_stats(entries: &mut [FlightEntry], turn: &str, stats: crate::local_ai::StreamStats) {
+    if let Some(FlightEntry::AgentTurn { tokens, tokens_per_sec, .. }) = entries
+        .iter_mut()
+        .rev()
+        .find(|e| matches!(e, FlightEntry::AgentTurn { id, .. } if id == turn))
+    {
+        *tokens = stats.tokens;
+        *tokens_per_sec = stats.tokens_per_sec;
+    }
+}
+
 fn local_spec(server: &str, model: &crate::local_ai::LocalModel) -> ModelSpec {
     let id = crate::model::local_id(server, &model.id);
     ModelSpec {
@@ -1250,5 +1267,36 @@ mod tests {
         assert_eq!(why("Opus 5.6, because this needs careful planning."), (None, "Opus 5.6 is your usual model: this needs careful planning.".into()));
         assert_eq!(why(USUAL), (None, "Opus 5.6 is your usual model.".into()));
         assert_eq!(why(PICKED), (None, "Opus 5.6 took this because you picked it.".into()));
+    }
+
+    #[test]
+    fn quick_turn_gets_its_token_counts_and_speed() {
+        let turn = |id: &str, answered: Option<Answered>| {
+            let raw = serde_json::json!({"AgentTurn": {"id": id, "role": agent::NAME, "kind": "Lead", "model": ModelSpec::opus(), "effort": "Low", "ultracode": false, "worker_badge": null, "body": "ok", "duration_label": "", "tokens": TokenUsage::default(), "tokens_per_sec": null, "tools": [], "streaming": true, "thinking": false, "answered": answered}});
+            serde_json::from_value::<FlightEntry>(raw).unwrap()
+        };
+        let mut entries = vec![
+            turn("mu-agent-status", Some(Answered { status: true, ..Default::default() })),
+            turn("mu-agent-quick", Some(Answered { quick: true, ..Default::default() })),
+        ];
+        let stats = crate::local_ai::StreamStats {
+            tokens: TokenUsage { input_tokens: 140, output_tokens: 35, cache_read_tokens: 0 },
+            tokens_per_sec: Some(62.5),
+        };
+        apply_mu_turn_stats(&mut entries, "mu-agent-quick", stats);
+        match &entries[0] {
+            FlightEntry::AgentTurn { tokens, tokens_per_sec, .. } => {
+                assert_eq!(*tokens, TokenUsage::default());
+                assert_eq!(*tokens_per_sec, None);
+            }
+            _ => unreachable!(),
+        }
+        match &entries[1] {
+            FlightEntry::AgentTurn { tokens, tokens_per_sec, .. } => {
+                assert_eq!(*tokens, stats.tokens);
+                assert_eq!(*tokens_per_sec, Some(62.5));
+            }
+            _ => unreachable!(),
+        }
     }
 }

@@ -472,6 +472,101 @@ pub async fn chat_once(
     Ok(text(&message, "content").trim().to_string())
 }
 
+/// Token counts and generation speed reported by a local server's SSE stream.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct StreamStats {
+    pub tokens: crate::model::TokenUsage,
+    pub tokens_per_sec: Option<f32>,
+}
+
+fn positive_f32(v: f64) -> Option<f32> {
+    if !v.is_finite() || v <= 0.0 {
+        return None;
+    }
+    let f = v as f32;
+    (f.is_finite() && f > 0.0).then_some(f)
+}
+
+fn chat_stream_body(model: &LocalModel, messages: Value, max_tokens: u64) -> Value {
+    let mut body = chat_body(model, messages, max_tokens);
+    body["stream"] = json!(true);
+    body["stream_options"] = json!({"include_usage": true});
+    body
+}
+
+#[derive(Default)]
+struct SseReader {
+    text: String,
+    other: String,
+    done: bool,
+    first_text: Option<std::time::Instant>,
+    last_text: Option<std::time::Instant>,
+    timings_prompt: Option<u64>,
+    timings_predicted: Option<u64>,
+    timings_tps: Option<Option<f32>>,
+    usage_prompt: Option<u64>,
+    usage_completion: Option<u64>,
+}
+
+impl SseReader {
+    fn push_line(&mut self, line: &str, now: std::time::Instant) -> Option<String> {
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            // The error body and the status curl adds.
+            self.other.push_str(line);
+            self.other.push('\n');
+            return None;
+        };
+        if data == "[DONE]" {
+            self.done = true;
+            return None;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            return None;
+        };
+        if let Some(timings) = v.get("timings").and_then(Value::as_object) {
+            if let Some(n) = timings.get("prompt_n").and_then(Value::as_u64) {
+                self.timings_prompt = Some(n);
+            }
+            if let Some(n) = timings.get("predicted_n").and_then(Value::as_u64) {
+                self.timings_predicted = Some(n);
+            }
+            if let Some(raw) = timings.get("predicted_per_second").filter(|v| !v.is_null()) {
+                self.timings_tps = Some(raw.as_f64().and_then(positive_f32));
+            }
+        }
+        if let Some(usage) = v.get("usage").and_then(Value::as_object) {
+            if let Some(n) = usage.get("prompt_tokens").and_then(Value::as_u64) {
+                self.usage_prompt = Some(n);
+            }
+            if let Some(n) = usage.get("completion_tokens").and_then(Value::as_u64) {
+                self.usage_completion = Some(n);
+            }
+        }
+        let piece = v.pointer("/choices/0/delta/content").and_then(Value::as_str).filter(|p| !p.is_empty())?;
+        self.first_text.get_or_insert(now);
+        self.last_text = Some(now);
+        self.text.push_str(piece);
+        Some(piece.to_string())
+    }
+
+    fn stats(&self) -> StreamStats {
+        let input_tokens = self.timings_prompt.filter(|&n| n > 0).or(self.usage_prompt).unwrap_or(0);
+        let output_tokens = self.timings_predicted.filter(|&n| n > 0).or(self.usage_completion).unwrap_or(0);
+        let tokens = crate::model::TokenUsage { input_tokens, output_tokens, cache_read_tokens: 0 };
+        let tokens_per_sec = if output_tokens == 0 {
+            None
+        } else if let Some(tps) = self.timings_tps {
+            tps
+        } else if let (Some(first), Some(last)) = (self.first_text, self.last_text) {
+            let secs = last.saturating_duration_since(first).as_secs_f64();
+            (secs >= 0.2).then(|| positive_f32(output_tokens as f64 / secs)).flatten()
+        } else {
+            None
+        };
+        StreamStats { tokens, tokens_per_sec }
+    }
+}
+
 /// A chat answered piece by piece, thinking off. `on` gets each piece; `false` ends it early.
 pub async fn chat_stream(
     server: &LocalServer,
@@ -480,10 +575,9 @@ pub async fn chat_stream(
     max_tokens: u64,
     timeout: Duration,
     mut on: impl FnMut(&str) -> bool,
-) -> Result<String, ServerError> {
+) -> Result<(String, StreamStats), ServerError> {
     mode::local(server, model).map_err(ServerError::WrongAddress)?;
-    let mut body = chat_body(model, messages, max_tokens);
-    body["stream"] = json!(true);
+    let body = chat_stream_body(model, messages, max_tokens);
     let _using = match server.kind {
         LocalServerKind::Managed => Some(engine::ready(&model.id).await.map_err(ServerError::WrongAddress)?),
         _ => None,
@@ -498,24 +592,13 @@ pub async fn chat_stream(
         stdin.write_all(config.as_bytes()).await.map_err(missing)?;
     }
     let mut lines = BufReader::new(child.stdout.take().ok_or(ServerError::NotAiServer)?).lines();
-    let (mut all, mut other, mut done) = (String::new(), String::new(), false);
+    let mut reader = SseReader::default();
     while let Some(line) = lines.next_line().await.map_err(|_| ServerError::NotAiServer)? {
-        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-            // The error body and the status curl adds.
-            other.push_str(&line);
-            other.push('\n');
-            continue;
-        };
-        if data == "[DONE]" {
-            done = true;
-            continue;
-        }
-        let v: Value = serde_json::from_str(data).unwrap_or_default();
-        if let Some(piece) = v.pointer("/choices/0/delta/content").and_then(Value::as_str).filter(|p| !p.is_empty()) {
-            all.push_str(piece);
-            if !on(piece) {
-                return Ok(all);
-            }
+        if let Some(piece) = reader.push_line(&line, std::time::Instant::now())
+            && !on(&piece)
+        {
+            let stats = reader.stats();
+            return Ok((reader.text, stats));
         }
     }
     let status = child.wait().await.map_err(missing)?;
@@ -525,9 +608,12 @@ pub async fn chat_stream(
         Some(28) => return Err(ServerError::TimedOut),
         _ => return Err(ServerError::NotAiServer),
     }
-    let (said, code) = other.trim_end().rsplit_once('\n').unwrap_or(("", other.trim()));
+    let (said, code) = reader.other.trim_end().rsplit_once('\n').unwrap_or(("", reader.other.trim()));
     match code.trim().parse::<u16>() {
-        Ok(200..=299) if done || !all.is_empty() => Ok(all),
+        Ok(200..=299) if reader.done || !reader.text.is_empty() => {
+            let stats = reader.stats();
+            Ok((reader.text, stats))
+        }
         Ok(401 | 403) => Err(ServerError::KeyRefused),
         Ok(code @ 300..) => Err(ServerError::Refused(code, error_text(said))),
         _ => Err(ServerError::NotAiServer),
@@ -566,4 +652,114 @@ pub async fn check_tools(server: &LocalServer, model: &LocalModel) -> Result<Too
         .ok()
         .map(|a| serde_json::from_str::<Value>(&a).is_ok_and(|v| v.get("ok").is_some_and(Value::is_boolean)));
     Ok(ToolCheck { tools, json_schema })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn stream_body_requests_usage() {
+        let model = LocalModel { id: "qwen3.5:4b".into(), ..Default::default() };
+        let body = chat_stream_body(&model, json!([{"role": "user", "content": "hi"}]), 600);
+        assert_eq!(body["stream"], json!(true));
+        assert_eq!(body["stream_options"], json!({"include_usage": true}));
+    }
+
+    #[test]
+    fn sse_reader_reads_llama_cpp_timings() {
+        let mut r = SseReader::default();
+        let t0 = Instant::now();
+        assert_eq!(r.push_line(r#"data: {"choices":[{"delta":{"content":"Hel"}}]}"#, t0).as_deref(), Some("Hel"));
+        assert_eq!(r.push_line(r#"data: {"choices":[{"delta":{"content":"lo"}}]}"#, t0 + Duration::from_millis(50)).as_deref(), Some("lo"));
+        assert_eq!(
+            r.push_line(
+                r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"timings":{"prompt_n":120,"predicted_n":42,"predicted_per_second":84.5}}"#,
+                t0 + Duration::from_millis(60),
+            ),
+            None
+        );
+        assert_eq!(r.push_line("data: [DONE]", t0 + Duration::from_millis(60)), None);
+        assert!(r.done);
+        assert_eq!(r.text, "Hello");
+        let stats = r.stats();
+        assert_eq!(stats.tokens, crate::model::TokenUsage { input_tokens: 120, output_tokens: 42, cache_read_tokens: 0 });
+        assert_eq!(stats.tokens_per_sec, Some(84.5));
+    }
+
+    #[test]
+    fn sse_reader_handles_usage_only_last_chunk_with_empty_choices() {
+        let mut r = SseReader::default();
+        let t0 = Instant::now();
+        // Leading empty-content chunk (prompt/load time) must not start the text timer.
+        assert_eq!(r.push_line(r#"data: {"choices":[{"delta":{"role":"assistant","content":""}}]}"#, t0), None);
+        let first = t0 + Duration::from_secs(3);
+        assert_eq!(r.push_line(r#"data: {"choices":[{"delta":{"content":"Hi "}}]}"#, first).as_deref(), Some("Hi "));
+        assert_eq!(r.push_line(r#"data: {"choices":[{"delta":{"content":"there"}}]}"#, first + Duration::from_millis(500)).as_deref(), Some("there"));
+        // Trailing delay before usage-only chunk must not dilute the speed.
+        assert_eq!(
+            r.push_line(
+                r#"data: {"choices":[],"usage":{"prompt_tokens":95,"completion_tokens":25,"total_tokens":120}}"#,
+                first + Duration::from_secs(2),
+            ),
+            None
+        );
+        assert_eq!(r.push_line("data: [DONE]", first + Duration::from_secs(2)), None);
+        assert!(r.done);
+        assert_eq!(r.text, "Hi there");
+        let stats = r.stats();
+        assert_eq!(stats.tokens, crate::model::TokenUsage { input_tokens: 95, output_tokens: 25, cache_read_tokens: 0 });
+        assert_eq!(stats.tokens_per_sec, Some(50.0));
+
+        // Under 0.2 s between first and last text piece: keep tokens, omit speed.
+        let mut fast = SseReader::default();
+        fast.push_line(r#"data: {"choices":[{"delta":{"content":"A"}}]}"#, t0);
+        fast.push_line(r#"data: {"choices":[{"delta":{"content":"B"}}]}"#, t0 + Duration::from_millis(100));
+        fast.push_line(r#"data: {"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":10}}"#, t0 + Duration::from_millis(120));
+        fast.push_line("data: [DONE]", t0 + Duration::from_millis(120));
+        let stats = fast.stats();
+        assert_eq!(stats.tokens, crate::model::TokenUsage { input_tokens: 30, output_tokens: 10, cache_read_tokens: 0 });
+        assert_eq!(stats.tokens_per_sec, None);
+    }
+
+    #[test]
+    fn sse_reader_without_timings_or_usage_never_estimates() {
+        let mut r = SseReader::default();
+        let t0 = Instant::now();
+        r.push_line(r#"data: {"choices":[{"delta":{"content":"Answer one. "}}]}"#, t0);
+        r.push_line(r#"data: {"choices":[{"delta":{"content":"Answer two."}}]}"#, t0 + Duration::from_secs(1));
+        r.push_line("data: [DONE]", t0 + Duration::from_secs(1));
+        assert!(r.done);
+        assert_eq!(r.text, "Answer one. Answer two.");
+        assert_eq!(r.stats(), StreamStats::default());
+    }
+
+    #[test]
+    fn sse_reader_rejects_zero_negative_and_non_finite_values() {
+        let t0 = Instant::now();
+        assert_eq!(positive_f32(0.0), None);
+        assert_eq!(positive_f32(-1.5), None);
+        assert_eq!(positive_f32(f64::NAN), None);
+        assert_eq!(positive_f32(f64::INFINITY), None);
+        assert_eq!(positive_f32(f64::NEG_INFINITY), None);
+        assert_eq!(positive_f32(1e308), None);
+
+        for chunk in [
+            r#"data: {"choices":[],"timings":{"prompt_n":0,"predicted_n":0,"predicted_per_second":0}}"#,
+            r#"data: {"choices":[],"timings":{"prompt_n":10,"predicted_n":20,"predicted_per_second":0.0}}"#,
+            r#"data: {"choices":[],"timings":{"prompt_n":10,"predicted_n":20,"predicted_per_second":-5.0}}"#,
+            r#"data: {"choices":[],"timings":{"prompt_n":10,"predicted_n":20,"predicted_per_second":"NaN"}}"#,
+            r#"data: {"choices":[],"timings":{"prompt_n":10,"predicted_n":20,"predicted_per_second":1e308}}"#,
+            r#"data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":0}}"#,
+            r#"data: {"choices":[],"usage":{"prompt_tokens":-3,"completion_tokens":-4}}"#,
+        ] {
+            let mut r = SseReader::default();
+            r.push_line(r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#, t0);
+            r.push_line(r#"data: {"choices":[{"delta":{"content":"!"}}]}"#, t0 + Duration::from_secs(1));
+            r.push_line(chunk, t0 + Duration::from_secs(1));
+            r.push_line("data: [DONE]", t0 + Duration::from_secs(1));
+            assert_eq!(r.stats().tokens_per_sec, None, "{chunk}");
+        }
+    }
 }

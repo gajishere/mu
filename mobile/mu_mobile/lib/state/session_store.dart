@@ -38,10 +38,10 @@ class SessionHeader extends MuModel {
 }
 
 class ModelOption extends MuModel {
-  const ModelOption({required this.id, this.name = '', this.provider = ''});
-  final String id, name, provider;
+  const ModelOption({required this.id, this.name = '', this.provider = '', this.providerName = ''});
+  final String id, name, provider, providerName;
   @override
-  List<Object?> get props => [id, name, provider];
+  List<Object?> get props => [id, name, provider, providerName];
 }
 
 class ModelCatalog extends MuModel {
@@ -53,13 +53,33 @@ class ModelCatalog extends MuModel {
         models: [
           for (final x in mapsOf(m['models']))
             if (asStr(x['id']).isNotEmpty)
-              ModelOption(id: asStr(x['id']), name: asStr(x['name']), provider: asStr(x['provider'])),
+              ModelOption(
+                id: asStr(x['id']),
+                name: asStr(x['name']),
+                provider: asStr(x['provider']),
+                providerName: asStr(x['provider_name']),
+              ),
         ],
         efforts: strList(m['efforts']),
       );
 
   @override
   List<Object?> get props => [models, efforts];
+}
+
+class StageRole extends MuModel {
+  const StageRole({required this.id, required this.name, this.category = '', this.about = ''});
+  final String id, name, category, about;
+
+  factory StageRole.parse(Map<String, dynamic> m) => StageRole(
+        id: asStr(m['id']),
+        name: asStr(m['name']),
+        category: asStr(m['category']),
+        about: asStr(m['about']),
+      );
+
+  @override
+  List<Object?> get props => [id, name, category, about];
 }
 
 /// Extends the desktop clock: `server_now_ms` anchored to the local clock at receive time.
@@ -456,8 +476,20 @@ class SessionStore {
   Future<Reply> toolDetails(String toolId, {String? sessionId}) =>
       send(MuCommand.toolDetails(toolId, sessionId: sessionId ?? this.sessionId));
 
-  /// Pictures already fetched, newest last. Only a few: they are up to 1600 px wide.
+  /// Pictures already fetched, newest last, capped at 32 MB so reopening a chat reuses them.
+  static const int maxMediaCacheBytes = 32 * 1024 * 1024;
   final Map<String, Future<Uint8List?>> _media = {};
+  final Map<String, int> _mediaSizes = {};
+  int _mediaBytes = 0;
+
+  void _evictMedia(String keepKey) {
+    while (_mediaBytes > maxMediaCacheBytes && _media.length > 1) {
+      final oldest = _media.keys.first;
+      if (oldest == keepKey) break;
+      _media.remove(oldest);
+      _mediaBytes -= _mediaSizes.remove(oldest) ?? 0;
+    }
+  }
 
   /// A picture shown in the open session; null when it could not be loaded. Only the desktop's refusal is
   /// remembered, every other failure is asked again next time. [again] drops what is remembered and sends a new
@@ -466,13 +498,23 @@ class SessionStore {
     final sid = sessionId, key = '$sid|$src';
     final known = _media.remove(key);
     if (known != null && !again) return _media[key] = known;
-    if (_media.length >= 24) _media.remove(_media.keys.first);
+    _mediaBytes -= _mediaSizes.remove(key) ?? 0;
     late final Future<Uint8List?> request;
     request = () async {
       final r = await send(MuCommand.media(src, sessionId: sid), timeout: const Duration(seconds: 40));
       if (r.ok) {
         try {
-          return base64Decode(asStr(r.data['base64']));
+          final bytes = base64Decode(asStr(r.data['base64']));
+          if (identical(_media[key], request)) {
+            if (bytes.length > maxMediaCacheBytes) {
+              _media.remove(key);
+            } else {
+              _mediaSizes[key] = bytes.length;
+              _mediaBytes += bytes.length;
+              _evictMedia(key);
+            }
+          }
+          return bytes;
         } on FormatException {
           // Broken bytes are not an answer either.
         }
@@ -480,7 +522,10 @@ class SessionStore {
         return null;
       }
       // Not if a newer request took this one's place.
-      if (identical(_media[key], request)) unawaited(_media.remove(key));
+      if (identical(_media[key], request)) {
+        unawaited(_media.remove(key));
+        _mediaBytes -= _mediaSizes.remove(key) ?? 0;
+      }
       return null;
     }();
     return _media[key] = request;
@@ -508,6 +553,10 @@ class SessionStore {
   Future<Reply> workerOutput(String workerId) => send(MuCommand.workerOutput(workerId, sessionId: sessionId));
   Future<Reply> setStageModel(int stage, String modelId, String effort, {String? sessionId}) =>
       send(MuCommand.setStageModel(stage, modelId, effort, sessionId: sessionId ?? this.sessionId));
+  Future<Reply> addStage(String role, String modelId, String effort, {String? sessionId}) =>
+      send(MuCommand.addStage(role, modelId, effort, sessionId: sessionId ?? this.sessionId));
+  Future<Reply> removeStage(int stage, String role, {String? sessionId}) =>
+      send(MuCommand.removeStage(stage, role, sessionId: sessionId ?? this.sessionId));
   Future<Reply> setBypassOff() => send(MuCommand.setBypassOff());
 
   /// Fetches (and caches) the model catalog; null when unsupported or failed.
@@ -516,6 +565,19 @@ class SessionStore {
     final r = await send(MuCommand.models());
     if (!r.ok || _disposed) return _disposed ? null : _catalog.value;
     return _catalog.value = ModelCatalog.parse(r.data);
+  }
+
+  List<StageRole>? _roles;
+
+  /// Fetches (and caches) the desktop's helper role presets; null when unsupported or failed.
+  Future<List<StageRole>?> loadStageRoles({bool force = false}) async {
+    if (!force && _roles != null) return _roles;
+    final r = await send(MuCommand.stageRoles());
+    if (!r.ok || _disposed) return _disposed ? null : _roles;
+    return _roles = [
+      for (final x in mapsOf(r.data['roles']))
+        if (asStr(x['id']).isNotEmpty) StageRole.parse(x),
+    ];
   }
 
   /// Pages one more block of older entries (`entries_before`). Returns the reply (null if
@@ -557,6 +619,8 @@ class SessionStore {
     if (_disposed) return;
     _drafts.clear();
     _media.clear();
+    _mediaSizes.clear();
+    _mediaBytes = 0;
     _viewing = '';
     _reView = _holdView = false;
     _loaded = const [];

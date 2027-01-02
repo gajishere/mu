@@ -765,6 +765,7 @@ fn fixture_replies() {
         "entries_before_ok": entries_before_reply(&s, &json!({"id": "p-2", "limit": 40})),
         "entries_before_not_found": entries_before_reply(&s, &json!({"id": "nope"})),
         "models": models_reply(&ModelSpec::catalog()),
+        "stage_roles": stage_roles_reply(),
         "set_stage_model_ok": stage_ok,
         "set_stage_model_run_active": set_stage(&mut stage_sess, true, 0, "sonnet", "low"),
         "set_stage_model_unknown_model": set_stage(&mut stage_sess, false, 0, "nope", "low"),

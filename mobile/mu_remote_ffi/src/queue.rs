@@ -12,8 +12,9 @@
 //!   request fails instead of hanging) and one visible `error` event is raised.
 //! * Every queued byte of every kind is counted ([`EventQueue::total_bytes`]).
 
-use serde_json::{Map, Value, json};
-use std::collections::VecDeque;
+use serde_json::{Map, Value, json, value::RawValue};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// Hard cap for queued reply-class bytes (snapshots are tracked separately: at most one).
 pub const QUEUE_CAP_BYTES: usize = 48 * 1024 * 1024;
@@ -66,6 +67,110 @@ struct Entry {
     text: String,
 }
 
+/// Compares `data.active_session.entries` of each handed-out snapshot against the previous
+/// handed-out snapshot on the same connection, replacing identical raw JSON elements with
+/// `{"_same":<index>}` without doing a full JSON parse.
+#[derive(Default)]
+pub struct SnapshotDiffer {
+    last_session_id: String,
+    last_entries: Vec<String>,
+}
+
+impl SnapshotDiffer {
+    pub fn reset(&mut self) {
+        self.last_session_id.clear();
+        self.last_entries.clear();
+    }
+
+    pub fn compact(&mut self, json: &str) -> String {
+        let Ok(top) = serde_json::from_str::<BTreeMap<Cow<'_, str>, &RawValue>>(json) else {
+            self.reset();
+            return json.to_owned();
+        };
+        let Some(data_raw) = top.get("data") else {
+            self.reset();
+            return json.to_owned();
+        };
+        let Ok(data) = serde_json::from_str::<BTreeMap<Cow<'_, str>, &RawValue>>(data_raw.get()) else {
+            self.reset();
+            return json.to_owned();
+        };
+        let Some(active_raw) = data.get("active_session") else {
+            self.reset();
+            return json.to_owned();
+        };
+        let Ok(active) = serde_json::from_str::<BTreeMap<Cow<'_, str>, &RawValue>>(active_raw.get()) else {
+            self.reset();
+            return json.to_owned();
+        };
+        let sid: String = active
+            .get("id")
+            .or_else(|| data.get("active_session_id"))
+            .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+            .unwrap_or_default();
+        let Some(entries_raw) = active.get("entries") else {
+            self.reset();
+            return json.to_owned();
+        };
+        let Ok(entries) = serde_json::from_str::<Vec<&RawValue>>(entries_raw.get()) else {
+            self.reset();
+            return json.to_owned();
+        };
+
+        if sid != self.last_session_id {
+            self.last_session_id = sid;
+            self.last_entries = entries.iter().map(|e| e.get().to_owned()).collect();
+            return json.to_owned();
+        }
+
+        let mut prev_index: HashMap<&str, usize> = HashMap::with_capacity(self.last_entries.len());
+        for (i, raw) in self.last_entries.iter().enumerate() {
+            prev_index.entry(raw.as_str()).or_insert(i);
+        }
+
+        let mut any_same = false;
+        let mut new_entries_json = String::with_capacity(entries.len() * 16 + 2);
+        new_entries_json.push('[');
+        for (i, e) in entries.iter().enumerate() {
+            if i > 0 {
+                new_entries_json.push(',');
+            }
+            let raw = e.get();
+            if let Some(&prev_idx) = prev_index.get(raw) {
+                any_same = true;
+                use std::fmt::Write;
+                let _ = write!(new_entries_json, "{{\"_same\":{prev_idx}}}");
+            } else {
+                new_entries_json.push_str(raw);
+            }
+        }
+        new_entries_json.push(']');
+
+        let next_entries: Vec<String> = entries.iter().map(|e| e.get().to_owned()).collect();
+        self.last_entries = next_entries;
+
+        if !any_same {
+            return json.to_owned();
+        }
+
+        // Splice the compacted `entries` slice directly back into `json` without re-serializing
+        // the rest of the snapshot.
+        let base = json.as_ptr() as usize;
+        let slice_str = entries_raw.get();
+        let slice_ptr = slice_str.as_ptr() as usize;
+        if slice_ptr >= base && slice_ptr + slice_str.len() <= base + json.len() {
+            let start = slice_ptr - base;
+            let end = start + slice_str.len();
+            let mut out = String::with_capacity(json.len() - slice_str.len() + new_entries_json.len());
+            out.push_str(&json[..start]);
+            out.push_str(&new_entries_json);
+            out.push_str(&json[end..]);
+            return out;
+        }
+        json.to_owned()
+    }
+}
+
 pub struct EventQueue {
     q: VecDeque<Entry>,
     capped_bytes: usize,
@@ -73,6 +178,7 @@ pub struct EventQueue {
     cap: usize,
     current: u64,
     overflow_reported: bool,
+    differ: SnapshotDiffer,
 }
 
 /// Splices `"conn":N` into an already-serialized JSON object line without re-parsing it.
@@ -123,6 +229,7 @@ impl EventQueue {
             cap,
             current: 0,
             overflow_reported: false,
+            differ: SnapshotDiffer::default(),
         }
     }
 
@@ -137,6 +244,7 @@ impl EventQueue {
         self.capped_bytes = 0;
         self.total_bytes = 0;
         self.overflow_reported = false;
+        self.differ.reset();
     }
 
     pub fn len(&self) -> usize {
@@ -285,7 +393,11 @@ impl EventQueue {
         if self.capped_bytes == 0 {
             self.overflow_reported = false;
         }
-        Some(e.text)
+        if e.class == EventClass::Snapshot {
+            Some(self.differ.compact(&e.text))
+        } else {
+            Some(e.text)
+        }
     }
 }
 
@@ -442,5 +554,62 @@ mod tests {
         assert_eq!(r["id"], "9");
         assert_eq!(r["data"]["ok"], false);
         assert_eq!(r["data"]["kind"], "internal");
+    }
+
+    fn snap(sid: &str, entries: Value) -> Value {
+        json!({
+            "type": "snapshot",
+            "data": {
+                "active_session_id": sid,
+                "active_session": { "id": sid, "entries": entries }
+            }
+        })
+    }
+
+    #[test]
+    fn same_entries_compaction_handles_skipped_snapshots_session_switch_and_reconnect() {
+        let mut q = EventQueue::new(1 << 20);
+        q.begin(1);
+
+        let e0 = json!({"kind": "prompt", "id": "p1", "text": "hi"});
+        let e1 = json!({"kind": "turn", "id": "t1", "body": "a"});
+        let e1_b = json!({"kind": "turn", "id": "t1", "body": "ab"});
+        let e1_c = json!({"kind": "turn", "id": "t1", "body": "abc"});
+        let e2 = json!({"kind": "note", "text": "done"});
+
+        // First snapshot handed out: full entries.
+        q.push_value(1, snap("s1", json!([e0, e1])));
+        let out1: Value = serde_json::from_str(&q.pop().unwrap()).unwrap();
+        assert_eq!(out1["data"]["active_session"]["entries"], json!([e0, e1]));
+
+        // Push two snapshots before polling: the first is skipped/coalesced, so compaction
+        // MUST compare against out1 (the last handed-out snapshot), NOT the skipped one!
+        q.push_value(1, snap("s1", json!([e0, e1_b, e2])));
+        q.push_value(1, snap("s1", json!([e0, e1_c, e2])));
+        let out2: Value = serde_json::from_str(&q.pop().unwrap()).unwrap();
+        assert_eq!(
+            out2["data"]["active_session"]["entries"],
+            json!([{"_same": 0}, e1_c, e2]),
+            "e2 was not in out1 so must be sent in full, while e0 is _same:0"
+        );
+
+        // Next snapshot: e0 and e2 are both in out2 (indices 0 and 2).
+        q.push_value(1, snap("s1", json!([e0, e1_c, e2])));
+        let out3: Value = serde_json::from_str(&q.pop().unwrap()).unwrap();
+        assert_eq!(
+            out3["data"]["active_session"]["entries"],
+            json!([{"_same": 0}, {"_same": 1}, {"_same": 2}])
+        );
+
+        // Session switch resets _same.
+        q.push_value(1, snap("s2", json!([e0, e2])));
+        let out4: Value = serde_json::from_str(&q.pop().unwrap()).unwrap();
+        assert_eq!(out4["data"]["active_session"]["entries"], json!([e0, e2]));
+
+        // Reconnect (begin new conn) resets _same even for the same session id.
+        q.begin(2);
+        q.push_value(2, snap("s2", json!([e0, e2])));
+        let out5: Value = serde_json::from_str(&q.pop().unwrap()).unwrap();
+        assert_eq!(out5["data"]["active_session"]["entries"], json!([e0, e2]));
     }
 }

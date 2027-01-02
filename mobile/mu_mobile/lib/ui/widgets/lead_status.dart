@@ -107,11 +107,23 @@ class _SessionStatusLineState extends State<SessionStatusLine> {
   }
 
   /// [time] goes last: its digits change width while it counts, and nothing after it may move.
+  /// Status text cross-fades when the wording changes; numbers stay tabular.
   Widget _line(String text, {String? semantic, Color? color, Widget? dot, String? time}) => Row(
         children: [
           if (dot != null) ...[dot, const SizedBox(width: 6)],
           Flexible(
-            child: Text(text, semanticsLabel: semantic, style: MuText.tabular.copyWith(color: color), maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: AnimatedSwitcher(
+              duration: MuMotion.d(context, MuMotion.base),
+              layoutBuilder: (now, before) => Stack(alignment: Alignment.centerLeft, children: [...before, if (now != null) now]),
+              child: Text(
+                text,
+                key: ValueKey(text),
+                semanticsLabel: semantic,
+                style: MuText.tabular.copyWith(color: color),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ),
           if (time != null) ExcludeSemantics(child: Text('  $time', style: MuText.tabular)),
         ],

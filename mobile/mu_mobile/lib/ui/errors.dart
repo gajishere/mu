@@ -89,6 +89,12 @@ String humanErrorCode(String code, {bool isUnknownAction = false}) {
       return 'That worker is gone.';
     case 'stage_not_found':
       return 'That stage no longer exists.';
+    case 'stage_changed':
+      return 'That stage changed on the desktop. Check the list and try again.';
+    case 'unknown_role':
+      return 'The desktop does not know that role.';
+    case 'too_many_stages':
+      return 'This session already has the maximum number of models.';
     case 'mu_agent_lead_only':
       return 'mu Agent can only be the lead.';
     case 'unknown_model' || 'unknown_effort':
@@ -103,7 +109,14 @@ String humanErrorCode(String code, {bool isUnknownAction = false}) {
 /// After a command was refused because the desktop moved on (other session, expired approval): pulls a
 /// fresh snapshot so the screen catches up. Fire and forget.
 void refreshIfStale(SessionStore store, Reply r) {
-  if (r.isSessionMismatch || r.isStaleApproval || r.error == 'stale_question' || r.error == 'queue_item_not_found') unawaited(store.refresh());
+  if (r.isSessionMismatch ||
+      r.isStaleApproval ||
+      r.error == 'stale_question' ||
+      r.error == 'queue_item_not_found' ||
+      r.error == 'stage_changed' ||
+      r.error == 'stage_not_found') {
+    unawaited(store.refresh());
+  }
 }
 
 /// Where snackbars float: above the chat's bottom group (cards + composer), not over it. The chat screen

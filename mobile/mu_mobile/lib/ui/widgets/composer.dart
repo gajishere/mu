@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../../protocol/protocol.dart';
 import '../../state/session_store.dart';
 import '../core_scope.dart';
 import '../errors.dart';
@@ -41,18 +45,35 @@ class PendingAttachment {
       };
 }
 
-/// Message composer. Typing only rebuilds the send button (and the TextField itself); the transcript
-/// and the rest of the screen are untouched. The draft and attachments are cleared only after the desktop
-/// answered ok.
-///
-/// During a run Send waits for the current step; holding it offers "Send now", which interrupts. While an approval
-/// or question is pending the composer collapses to one compact row (no attach button) so the decision card keeps
-/// the room. Stop is a separate control, kept 16 dp away from Send, and asks for an inline confirmation.
-class Composer extends StatefulWidget {
-  const Composer({super.key, this.onSent});
+/// The action controls at the right end of the composer.
+enum ComposerAction { sendDisabled, send, sending, stopDisabled, stop, runSend, runSendDisabled }
 
-  /// Called after the desktop accepted the prompt.
+/// Message composer. Typing only rebuilds when empty/non-empty or slash-command state changes; the transcript
+/// and the rest of the screen are untouched.
+///
+/// Stop and Send share one 36 px circle at the right end (48 dp hit target): when a run or review is active
+/// and the box is empty (only spaces counts as empty, no attachments) it morphs to Stop; when idle with text
+/// or an attachment it morphs to Send. While a run is active and the box has text or an attachment (and no
+/// approval/question is waiting), Stop opens up into two labelled one-tap buttons: Queue and Send now.
+/// A 600 ms guard after merging back into Stop or idle Send prevents an accidental tap on the wrong action.
+class Composer extends StatefulWidget {
+  const Composer({super.key, this.onSent, this.onOptimisticStart, this.onOptimisticAck, this.onOptimisticFail});
+
+  /// Called after a message is sent (or optimistically posted) so the transcript follows.
   final VoidCallback? onSent;
+
+  /// Called on idle Send to show an optimistic bubble immediately; returns a token used on ack/failure.
+  final Object? Function(String sessionId, String text, int attachmentCount)? onOptimisticStart;
+
+  /// Called when the desktop accepted the optimistic send (`queued`: true if it was queued instead of started).
+  final void Function(Object token, {bool queued})? onOptimisticAck;
+
+  /// Called if the desktop rejected or failed the optimistic send.
+  final void Function(Object token)? onOptimisticFail;
+
+  /// Test hook: how many times the composer body rebuilt.
+  @visibleForTesting
+  static int debugBuilds = 0;
 
   @override
   State<Composer> createState() => ComposerState();
@@ -61,6 +82,7 @@ class Composer extends StatefulWidget {
 class ComposerState extends State<Composer> {
   final TextEditingController text = TextEditingController();
   final FocusNode _focus = FocusNode();
+  final GlobalKey _actionKey = GlobalKey();
 
   final List<PendingAttachment> attachments = [];
   bool _sending = false;
@@ -88,6 +110,8 @@ class ComposerState extends State<Composer> {
     final store = _store = CoreScope.of(context).store;
     _sid = store.sessionId;
     text.text = store.draftFor(_sid);
+    _writing.value = text.text.isNotEmpty;
+    _hasText.value = text.text.trim().isNotEmpty;
     text.addListener(_saveDraft);
     store.activeId.addListener(_onSessionChanged);
     store.approval.addListener(_onAsked);
@@ -106,12 +130,16 @@ class ComposerState extends State<Composer> {
   /// Whether there is text: the box opens and closes with it, and typing more rebuilds nothing.
   final ValueNotifier<bool> _writing = ValueNotifier(false);
 
+  /// Whether there is non-whitespace text: toggles Stop / Send / Queue+Send now without per-keystroke rebuilds.
+  final ValueNotifier<bool> _hasText = ValueNotifier(false);
+
   /// The text while it is a command being typed, else ''.
   final ValueNotifier<String> _slashes = ValueNotifier('');
 
   void _saveDraft() {
     _slashes.value = text.text.startsWith('/') ? text.text : '';
     _writing.value = text.text.isNotEmpty;
+    _hasText.value = text.text.trim().isNotEmpty;
     _store?.setDraft(_sid, text.text);
   }
 
@@ -129,6 +157,8 @@ class ComposerState extends State<Composer> {
     }
     text.removeListener(_saveDraft);
     text.text = store.draftFor(now);
+    _writing.value = text.text.isNotEmpty;
+    _hasText.value = text.text.trim().isNotEmpty;
     text.addListener(_saveDraft);
     _sid = now;
     setState(() {
@@ -147,6 +177,7 @@ class ComposerState extends State<Composer> {
     text.dispose();
     _focus.dispose();
     _writing.dispose();
+    _hasText.dispose();
     _slashes.dispose();
     super.dispose();
   }
@@ -186,26 +217,58 @@ class ComposerState extends State<Composer> {
     }
     if (!mounted) return;
     final batch = List<PendingAttachment>.of(attachments);
+    final wasRunning = store.header.value.running;
+    final optimistic = !wasRunning ? widget.onOptimisticStart?.call(sid, sent, batch.length) : null;
     HapticFeedback.lightImpact();
     setState(() {
       _sending = true;
       _error = null;
+      if (optimistic != null) {
+        text.clear();
+        attachments.clear();
+      }
     });
-    final r = await store.sendPrompt(
-      sent,
-      steer: now && store.header.value.running,
-      attachments: [for (final a in batch) a.toWire()],
-      sessionId: sid,
-    );
-    if (!mounted) return;
+    if (optimistic != null) widget.onSent?.call();
+    Reply r;
+    try {
+      r = await store.sendPrompt(
+        sent,
+        steer: now && wasRunning,
+        attachments: [for (final a in batch) a.toWire()],
+        sessionId: sid,
+      );
+    } catch (e) {
+      r = Reply.failure(e.toString().split('\n').first);
+    }
     if (r.ok) {
-      if (_sid == sid && text.text.trim() == sent) text.clear();
-      if (store.draftFor(sid).trim() == sent) store.clearDraft(sid);
-      attachments.removeWhere(batch.contains);
+      if (optimistic == null && store.draftFor(sid).trim() == sent) store.clearDraft(sid);
+      if (!mounted) return;
+      if (optimistic != null) {
+        widget.onOptimisticAck?.call(optimistic, queued: asBool(r.data['queued']));
+      } else {
+        if (_sid == sid && text.text.trim() == sent) text.clear();
+        attachments.removeWhere(batch.contains);
+      }
       setState(() => _sending = false);
-      widget.onSent?.call();
+      if (optimistic == null) widget.onSent?.call();
     } else {
+      String? restored;
+      if (optimistic != null && sent.isNotEmpty) {
+        final existing = store.draftFor(sid);
+        restored = existing.isEmpty ? sent : '$sent\n$existing';
+        store.setDraft(sid, restored);
+      }
       refreshIfStale(store, r);
+      if (!mounted) return;
+      if (optimistic != null) {
+        widget.onOptimisticFail?.call(optimistic);
+        if (_sid == sid && restored != null) {
+          text.value = TextEditingValue(text: restored, selection: TextSelection.collapsed(offset: restored.length));
+        }
+        if (_sid == sid && batch.isNotEmpty) {
+          attachments.insertAll(0, batch);
+        }
+      }
       setState(() {
         _sending = false;
         _errorUncertain = r.uncertain;
@@ -298,34 +361,15 @@ class ComposerState extends State<Composer> {
         ),
       );
 
-  /// Held Send during a run: the two ways to send, spelled out.
-  void _holdSheet() => showMuSheet<void>(
-        context,
-        (ctx) => MuSheet(
-          title: 'Send while it works',
-          child: Column(
-            children: [
-              SheetAction(Icons.bolt_rounded, 'Send now', () {
-                Navigator.pop(ctx);
-                send(now: true);
-              }, detail: 'Interrupts what the lead is doing'),
-              SheetAction(Icons.schedule_rounded, 'Send after this step', () {
-                Navigator.pop(ctx);
-                send();
-              }, detail: 'Waits, and can still be edited'),
-            ],
-          ),
-        ),
-      );
-
   // -- build -------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
     final core = CoreScope.of(context);
     return ListenableBuilder(
-      listenable: Listenable.merge([_focus, _writing, _slashes, core.store.suggestion, core.store.caps, core.connection, core.store.header, core.store.approval, core.store.question, core.store.nodes]),
+      listenable: Listenable.merge([_focus, _writing, _hasText, _slashes, core.store.suggestion, core.store.caps, core.connection, core.store.header, core.store.approval, core.store.question, core.store.nodes]),
       builder: (context, _) {
+        Composer.debugBuilds++;
         final connected = core.connection.isConnected;
         final h = core.store.header.value;
         final running = h.running;
@@ -364,30 +408,37 @@ class ComposerState extends State<Composer> {
           ),
         );
         final stoppable = running || reviewing;
-        final buttons = [
-          if (stoppable) ...[
-            Pressable(
-              radius: 24,
-              semanticLabel: reviewing ? 'Stop the review' : 'Stop the run',
-              onTap: connected ? () => setState(() => _confirmStop = true) : null,
-              child: SizedBox(
-                width: 48,
-                height: 48,
-                child: Center(
-                  child: Container(
-                    width: 36,
-                    height: 36,
-                    decoration: BoxDecoration(color: MuColors.danger, shape: BoxShape.circle),
-                    child: Icon(Icons.stop_rounded, size: MuIcon.lg, color: MuColors.onDanger),
-                  ),
-                ),
-              ),
-            ),
-            // Stop and Send never sit next to each other: a stray thumb must not end the run.
-            const SizedBox(width: MuSpace.x4),
-          ],
-          _sendButton(connected, running),
-        ];
+        final hasContent = _hasText.value || attachments.isNotEmpty;
+        final ComposerAction action;
+        if (_sending) {
+          action = ComposerAction.sending;
+        } else if (hasContent) {
+          if (running && !compact) {
+            action = connected ? ComposerAction.runSend : ComposerAction.runSendDisabled;
+          } else {
+            action = connected ? ComposerAction.send : ComposerAction.sendDisabled;
+          }
+        } else if (stoppable) {
+          action = connected ? ComposerAction.stop : ComposerAction.stopDisabled;
+        } else {
+          action = ComposerAction.sendDisabled;
+        }
+        final dual = action == ComposerAction.runSend || action == ComposerAction.runSendDisabled;
+        final actionLabel = switch (action) {
+          ComposerAction.stop || ComposerAction.stopDisabled => reviewing ? 'Stop the review' : 'Stop the run',
+          _ => 'Send message',
+        };
+        final actionBtn = KeyedSubtree(
+          key: const ValueKey('composer-action'),
+          child: _MorphActionButton(
+            key: _actionKey,
+            action: action,
+            semanticLabel: actionLabel,
+            onSend: send,
+            onSendNow: () => send(now: true),
+            onStop: () => setState(() => _confirmStop = true),
+          ),
+        );
         return Padding(
           // Above Android's gesture bar; zero while the keyboard is up.
           padding: EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, MuSpace.x2 + MediaQuery.paddingOf(context).bottom),
@@ -464,6 +515,7 @@ class ComposerState extends State<Composer> {
               if (showConfirm)
                 _StopConfirm(
                   onStop: () {
+                    HapticFeedback.mediumImpact();
                     setState(() => _confirmStop = false);
                     _stop(core.store);
                   },
@@ -472,62 +524,101 @@ class ComposerState extends State<Composer> {
                   ],
                 ),
               ),
-              // Below, always in the same place: attach, model, stop, send. The text sits between them on one line and
-              // moves up onto its own lines when the box opens, so nothing jumps.
+              // Below, always in the same place: attach, model, action.
               Flexible(
                 child: AnimatedContainer(
                   duration: MuMotion.d(context, MuMotion.base),
                   curve: kSettle,
                   decoration: muSurface(MuLevel.raised, radius: MuRadius.xl + 2, border: open ? MuColors.lineStrong : MuColors.line),
                   clipBehavior: Clip.antiAlias,
-                  child: Stack(
-                    children: [
-                      AnimatedPadding(
-                        duration: MuMotion.d(context, MuMotion.base),
-                        curve: kSettle,
-                        padding: open
-                            ? const EdgeInsets.fromLTRB(MuSpace.x4, 0, MuSpace.x4, 46)
-                            : EdgeInsets.only(left: compact ? MuSpace.x4 : 48, right: stoppable ? 48 + MuSpace.x4 + 48 : 48),
-                        // Shrinks and scrolls when space is short, so Send stays above the keyboard.
-                        child: MuSize(
-                          duration: MuMotion.d(context, MuMotion.fast),
-                          curve: MuMotion.out,
-                          alignment: Alignment.bottomCenter,
-                          child: field,
-                        ),
-                      ),
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        height: 48,
-                        child: Row(
-                          children: [
-                            if (!compact)
-                              MuIconButton(
-                                icon: Icons.add_rounded,
-                                label: 'Attach a file or photo',
-                                size: 24,
-                                onPressed: _picking || _sending ? null : _attachSheet,
-                              ),
-                            Expanded(
-                              child: IgnorePointer(
-                                ignoring: !open,
-                                child: ExcludeSemantics(
-                                  excluding: !open,
-                                  child: AnimatedOpacity(
-                                    opacity: open ? 1 : 0,
-                                    duration: MuMotion.d(context, open ? MuMotion.base : MuMotion.fast),
-                                    child: Align(alignment: Alignment.centerLeft, child: _modelChip(core.store, h.mode)),
-                                  ),
-                                ),
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final dualW = dual ? _dualButtonsWidth(context) : 0.0;
+                      // When attach + icon-only model chip + Queue + Send now exceed the bar width (e.g. large
+                      // system text at 360 dp), give the action buttons their own row so nothing overflows or truncates.
+                      final wrapBar = open && dual && box.maxWidth < (compact ? 0 : 48) + 48 + dualW;
+                      // On narrow screens when Queue + Send now share the row, shrink the model chip to its icon.
+                      final iconOnlyModel = dual && !wrapBar && (box.maxWidth < (compact ? 0 : 48) + 170 + dualW);
+                      final modelSlot = Expanded(
+                        child: IgnorePointer(
+                          ignoring: !open,
+                          child: ExcludeSemantics(
+                            excluding: !open,
+                            child: AnimatedOpacity(
+                              opacity: open ? 1 : 0,
+                              duration: MuMotion.d(context, open ? MuMotion.base : MuMotion.fast),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: _modelChip(core.store, h.mode, iconOnly: iconOnlyModel),
                               ),
                             ),
-                            ...buttons,
-                          ],
+                          ),
                         ),
-                      ),
-                    ],
+                      );
+                      final attachSlot = compact
+                          ? null
+                          : MuIconButton(
+                              icon: Icons.add_rounded,
+                              label: 'Attach a file or photo',
+                              size: 24,
+                              onPressed: _picking || _sending ? null : _attachSheet,
+                            );
+                      if (wrapBar) {
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Flexible(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4),
+                                child: field,
+                              ),
+                            ),
+                            SizedBox(
+                              height: 48,
+                              child: Row(
+                                children: [
+                                  if (attachSlot != null) attachSlot,
+                                  modelSlot,
+                                ],
+                              ),
+                            ),
+                            Align(alignment: Alignment.centerRight, child: actionBtn),
+                          ],
+                        );
+                      }
+                      return Stack(
+                        children: [
+                          AnimatedPadding(
+                            duration: MuMotion.d(context, MuMotion.base),
+                            curve: kSettle,
+                            padding: open
+                                ? const EdgeInsets.fromLTRB(MuSpace.x4, 0, MuSpace.x4, 46)
+                                : EdgeInsets.only(left: compact ? MuSpace.x4 : 48, right: 48),
+                            // Shrinks and scrolls when space is short, so Send stays above the keyboard.
+                            child: MuSize(
+                              duration: MuMotion.d(context, MuMotion.fast),
+                              curve: MuMotion.out,
+                              alignment: Alignment.bottomCenter,
+                              child: field,
+                            ),
+                          ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 48,
+                            child: Row(
+                              children: [
+                                if (attachSlot != null) attachSlot,
+                                modelSlot,
+                                actionBtn,
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -538,68 +629,64 @@ class ComposerState extends State<Composer> {
     );
   }
 
-  /// What the next message runs on; opens the models.
-  Widget _modelChip(SessionStore store, String mode) {
+  /// Exact width needed by the Queue + Send now pills at the active font and text scale.
+  double _dualButtonsWidth(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final dir = Directionality.of(context);
+    final style = MuText.label.copyWith(fontWeight: FontWeight.w600);
+    double pillWidth(String label) {
+      final tp = TextPainter(
+        text: TextSpan(text: label, style: style),
+        textDirection: dir,
+        textScaler: scaler,
+        maxLines: 1,
+      )..layout();
+      return math.max(48.0, tp.width + MuSpace.x3 * 2 + 2);
+    }
+    return pillWidth('Queue') + 6 + pillWidth('Send now') + 6;
+  }
+
+  /// What the next message runs on; opens the models. Shrinks to its icon on narrow screens while Queue + Send now are open.
+  Widget _modelChip(SessionStore store, String mode, {bool iconOnly = false}) {
     final extra = switch (mode) { 'plan' => 'Plan', 'research' => 'Research', _ => '' };
     final n = store.nodes.value.firstOrNull;
     if (n == null || n.model.isEmpty) return const SizedBox.shrink();
     return Pressable(
-      radius: MuRadius.sm,
+      radius: iconOnly ? 24 : MuRadius.sm,
       semanticLabel: 'Models. Lead: ${n.model}${n.effort.isEmpty ? '' : ', effort ${n.effort}'}${extra.isEmpty ? '' : ', ${extra.toLowerCase()} mode'}',
       onTap: () => ModelsScreen.open(context),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: 6),
-        decoration: BoxDecoration(color: MuColors.bg2, borderRadius: BorderRadius.circular(99)),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ProviderMark(provider: n.provider, model: n.model, size: MuIcon.sm),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text.rich(
-                TextSpan(children: [
-                  TextSpan(text: n.model, style: MuText.label),
-                  if (n.effort.isNotEmpty) TextSpan(text: '  ${n.effort}', style: MuText.caption),
-                  if (extra.isNotEmpty) TextSpan(text: '  $extra', style: MuText.label),
-                ]),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+      child: iconOnly
+          ? Container(
+              width: 36,
+              height: 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(color: MuColors.bg2, shape: BoxShape.circle),
+              child: ProviderMark(provider: n.provider, model: n.model, size: MuIcon.sm),
+            )
+          : Container(
+              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: 6),
+              decoration: BoxDecoration(color: MuColors.bg2, borderRadius: BorderRadius.circular(99)),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ProviderMark(provider: n.provider, model: n.model, size: MuIcon.sm),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text.rich(
+                      TextSpan(children: [
+                        TextSpan(text: n.model, style: MuText.label),
+                        if (n.effort.isNotEmpty) TextSpan(text: '  ${n.effort}', style: MuText.caption),
+                        if (extra.isNotEmpty) TextSpan(text: '  $extra', style: MuText.label),
+                      ]),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
     );
   }
-
-  Widget _sendButton(bool connected, bool running) => ValueListenableBuilder<TextEditingValue>(
-        valueListenable: text,
-        builder: (context, v, _) {
-          final can = connected && !_sending && (v.text.trim().isNotEmpty || attachments.isNotEmpty);
-          return Pressable(
-            onTap: can ? send : null,
-            onLongPress: can && running ? _holdSheet : null,
-            semanticLabel: running ? 'Send after this step. Hold to send now' : 'Send message',
-            radius: 24,
-            dimDisabled: false,
-            child: SizedBox(
-              width: 48,
-              height: 48,
-              child: Center(
-                child: AnimatedContainer(
-                  duration: MuMotion.d(context, MuMotion.fast),
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: can ? MuColors.primary : MuColors.bg3),
-                  child: _sending
-                      ? Padding(padding: const EdgeInsets.all(9), child: CircularProgressIndicator(strokeWidth: 2, color: MuColors.ink1))
-                      : Icon(Icons.arrow_upward_rounded, size: MuIcon.md, color: can ? MuColors.onPrimary : MuColors.ink3),
-                ),
-              ),
-            ),
-          );
-        },
-      );
 
   Future<void> _stop(SessionStore store) async {
     final r = await store.stop(sessionId: _sid);
@@ -720,6 +807,333 @@ class _AttachChip extends StatelessWidget {
           MuIconButton(icon: Icons.close_rounded, label: 'Remove ${a.name}', onPressed: onRemove, size: 16),
         ],
       ),
+    );
+  }
+}
+
+enum _Glyph { send, stop, sending }
+
+/// Right-end composer controls: one 36 px circle inside a 48 dp target that morphs between Send, Sending and Stop,
+/// and opens up into two labelled 48 dp-target pills (Queue + Send now) when a run is active and content is present.
+/// Keeps one State so it never remounts, supports mid-flight interruption, and enforces a 600 ms guard whenever
+/// controls merge back into Stop or into idle Send so a tap just after the morph cannot hit the wrong action.
+class _MorphActionButton extends StatefulWidget {
+  const _MorphActionButton({
+    super.key,
+    required this.action,
+    required this.semanticLabel,
+    required this.onSend,
+    required this.onSendNow,
+    required this.onStop,
+  });
+
+  final ComposerAction action;
+  final String semanticLabel;
+  final VoidCallback onSend;
+  final VoidCallback onSendNow;
+  final VoidCallback onStop;
+
+  @override
+  State<_MorphActionButton> createState() => _MorphActionButtonState();
+}
+
+class _MorphActionButtonState extends State<_MorphActionButton> with TickerProviderStateMixin {
+  static const Duration _guardDuration = Duration(milliseconds: 600);
+
+  late final AnimationController _c = AnimationController.unbounded(vsync: this, value: 1)
+    ..addStatusListener((s) {
+      if (s.isCompleted && _leaving != null && mounted) setState(() => _leaving = null);
+    });
+
+  late final AnimationController _split = AnimationController.unbounded(
+    vsync: this,
+    value: _isDual(widget.action) ? 1 : 0,
+  )..addStatusListener((s) {
+      if (s.isCompleted && mounted) setState(() {});
+    });
+
+  late Color _fromColor = _bgOf(widget.action);
+  _Glyph? _leaving;
+  bool _leavingEnabled = false;
+  bool _guarded = false;
+  Timer? _guardTimer;
+
+  static bool _isDual(ComposerAction a) => a == ComposerAction.runSend || a == ComposerAction.runSendDisabled;
+  static bool _isStop(ComposerAction a) => a == ComposerAction.stop || a == ComposerAction.stopDisabled;
+  static bool _isEnabled(ComposerAction a) => a == ComposerAction.send || a == ComposerAction.stop || a == ComposerAction.runSend;
+
+  static _Glyph _glyphOf(ComposerAction a) => switch (a) {
+        ComposerAction.sending => _Glyph.sending,
+        ComposerAction.stop || ComposerAction.stopDisabled => _Glyph.stop,
+        ComposerAction.send || ComposerAction.sendDisabled || ComposerAction.runSend || ComposerAction.runSendDisabled => _Glyph.send,
+      };
+
+  static Color _bgOf(ComposerAction a) => switch (a) {
+        ComposerAction.send || ComposerAction.runSend => MuColors.primary,
+        ComposerAction.stop => MuColors.danger,
+        ComposerAction.sending || ComposerAction.sendDisabled || ComposerAction.stopDisabled || ComposerAction.runSendDisabled => MuColors.bg3,
+      };
+
+  void _armGuard() {
+    _guarded = true;
+    _guardTimer?.cancel();
+    _guardTimer = Timer(_guardDuration, () {
+      _guarded = false;
+      _guardTimer = null;
+    });
+  }
+
+  void _clearGuard() {
+    _guardTimer?.cancel();
+    _guardTimer = null;
+    _guarded = false;
+  }
+
+  @override
+  void didUpdateWidget(_MorphActionButton old) {
+    super.didUpdateWidget(old);
+    if (old.action == widget.action) return;
+
+    final wasDual = _isDual(old.action);
+    final nowDual = _isDual(widget.action);
+    final intoStop = !_isStop(old.action) && _isStop(widget.action);
+    final dualToIdleSend = wasDual && widget.action == ComposerAction.send;
+
+    // 600 ms guard: whenever controls turn into Stop, or dual Queue/Send now merges into idle Send,
+    // ignore a tap right after the change so the user cannot hit the wrong action.
+    if (intoStop || dualToIdleSend) {
+      _armGuard();
+    } else {
+      _clearGuard();
+    }
+
+    final reduce = MediaQuery.maybeDisableAnimationsOf(context) == true;
+
+    if (wasDual != nowDual) {
+      final target = nowDual ? 1.0 : 0.0;
+      if (reduce) {
+        _split.stop();
+        _split.value = target;
+      } else {
+        _split.animateWith(SpringSimulation(kSoftSpring, _split.value.clamp(0.0, 1.0), target, 0, snapToEnd: true));
+      }
+    }
+
+    if (!nowDual) {
+      final oldBg = Color.lerp(_fromColor, _bgOf(old.action), _c.value.clamp(0.0, 1.0)) ?? _bgOf(old.action);
+      _fromColor = oldBg;
+      final oldGlyph = _glyphOf(old.action);
+      final newGlyph = _glyphOf(widget.action);
+      if (!wasDual && oldGlyph != newGlyph) {
+        _leaving = oldGlyph;
+        _leavingEnabled = _isEnabled(old.action);
+      } else {
+        _leaving = null;
+      }
+      if (reduce) {
+        _c.stop();
+        _c.value = 1;
+        _leaving = null;
+      } else if (!wasDual) {
+        _c.animateWith(SpringSimulation(kSnapSpring, 0, 1, 0, snapToEnd: true));
+      } else {
+        _c.stop();
+        _c.value = 1;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _guardTimer?.cancel();
+    _c.dispose();
+    _split.dispose();
+    super.dispose();
+  }
+
+  void _onTapSingle() {
+    if (_guarded) return;
+    switch (widget.action) {
+      case ComposerAction.send:
+        widget.onSend();
+      case ComposerAction.stop:
+        widget.onStop();
+      case ComposerAction.sending || ComposerAction.sendDisabled || ComposerAction.stopDisabled || ComposerAction.runSend || ComposerAction.runSendDisabled:
+        break;
+    }
+  }
+
+  Widget _iconFor(_Glyph g, bool enabled) => switch (g) {
+        _Glyph.sending => Padding(
+            padding: const EdgeInsets.all(9),
+            child: CircularProgressIndicator(strokeWidth: 2, color: MuColors.ink1),
+          ),
+        _Glyph.stop => Icon(Icons.stop_rounded, size: MuIcon.lg, color: enabled ? MuColors.onDanger : MuColors.ink3),
+        _Glyph.send => Icon(Icons.arrow_upward_rounded, size: MuIcon.md, color: enabled ? MuColors.onPrimary : MuColors.ink3),
+      };
+
+  Widget _buildSingle() {
+    final enabled = widget.action == ComposerAction.send || widget.action == ComposerAction.stop;
+    final currGlyph = _glyphOf(widget.action);
+    final targetBg = _bgOf(widget.action);
+    return Pressable(
+      onTap: enabled ? _onTapSingle : null,
+      semanticLabel: widget.semanticLabel,
+      radius: 24,
+      dimDisabled: false,
+      child: SizedBox(
+        width: 48,
+        height: 48,
+        child: Center(
+          child: AnimatedBuilder(
+            animation: _c,
+            builder: (context, _) {
+              final t = _c.value;
+              final clamped = t.clamp(0.0, 1.0);
+              final bg = _c.isAnimating ? (Color.lerp(_fromColor, targetBg, clamped) ?? targetBg) : targetBg;
+              final leaving = _leaving;
+              final showLeaving = leaving != null && _c.isAnimating && clamped < 1.0;
+              return Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: bg),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (showLeaving)
+                      Opacity(
+                        opacity: (1.0 - clamped * 1.4).clamp(0.0, 1.0),
+                        child: Transform.scale(
+                          scale: (1.0 - 0.45 * clamped).clamp(0.4, 1.0),
+                          child: _iconFor(leaving, _leavingEnabled),
+                        ),
+                      ),
+                    if (showLeaving)
+                      Opacity(
+                        opacity: (clamped * 1.3).clamp(0.0, 1.0),
+                        child: Transform.scale(
+                          scale: 0.55 + 0.45 * t,
+                          child: _iconFor(currGlyph, enabled),
+                        ),
+                      )
+                    else
+                      _iconFor(currGlyph, enabled),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _pill({
+    required String label,
+    required String semanticLabel,
+    required bool primary,
+    required bool enabled,
+    required VoidCallback? onTap,
+  }) {
+    final bg = !enabled ? MuColors.bg3 : (primary ? MuColors.primary : MuColors.bg2);
+    final fg = !enabled ? MuColors.ink3 : (primary ? MuColors.onPrimary : MuColors.ink1);
+    final border = !enabled ? MuColors.lineStrong : (primary ? MuColors.primary : MuColors.lineStrong);
+    return Pressable(
+      radius: 99,
+      minSize: const Size(48, 48),
+      dimDisabled: false,
+      semanticLabel: semanticLabel,
+      onTap: enabled ? onTap : null,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 36),
+        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: 6),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: border),
+        ),
+        alignment: Alignment.center,
+        child: Text(
+          label,
+          maxLines: 1,
+          softWrap: false,
+          style: MuText.label.copyWith(color: fg, fontWeight: FontWeight.w600),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDual() {
+    final enabled = widget.action == ComposerAction.runSend;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Wrap(
+        alignment: WrapAlignment.end,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 6,
+        runSpacing: 4,
+        children: [
+          _pill(
+            label: 'Queue',
+            semanticLabel: 'Queue, send after current run',
+            primary: false,
+            enabled: enabled,
+            onTap: widget.onSend,
+          ),
+          _pill(
+            label: 'Send now',
+            semanticLabel: 'Send now, interrupt current run',
+            primary: true,
+            enabled: enabled,
+            onTap: widget.onSendNow,
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final nowDual = _isDual(widget.action);
+    return AnimatedBuilder(
+      animation: _split,
+      builder: (context, _) {
+        final v = _split.value.clamp(0.0, 1.0);
+        if (v <= 0.001 && !_split.isAnimating) return _buildSingle();
+        if (v >= 0.999 && !_split.isAnimating) return _buildDual();
+        return Stack(
+          alignment: Alignment.centerRight,
+          children: [
+            IgnorePointer(
+              ignoring: nowDual,
+              child: ExcludeSemantics(
+                excluding: nowDual,
+                child: Opacity(
+                  opacity: (1.0 - v * 1.4).clamp(0.0, 1.0),
+                  child: _buildSingle(),
+                ),
+              ),
+            ),
+            IgnorePointer(
+              ignoring: !nowDual,
+              child: ExcludeSemantics(
+                excluding: !nowDual,
+                child: ClipRect(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    widthFactor: v,
+                    heightFactor: 1,
+                    child: Opacity(
+                      opacity: v,
+                      child: _buildDual(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

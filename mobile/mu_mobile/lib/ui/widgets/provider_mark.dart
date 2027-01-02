@@ -6,20 +6,33 @@ import '../material.dart';
 import '../theme.dart';
 import 'model_logos.dart';
 
-/// What [ProviderMark] draws: `claude|openai|gemini|grok`, `mu` for mu Agent, `local:<maker>`, `local` for a
-/// local model of an unknown maker, or ''. A file of the user's own can have any ID; then its [name] tells the maker.
+/// What [ProviderMark] draws: `claude|openai|gemini|grok|opencode`, `mu` for mu Agent, `local:<maker>`
+/// (for a local or multi-maker model whose maker logo is known), `local` for a local model of an unknown maker,
+/// `letter:<X>` for an unknown provider, or ''. A file of the user's own can have any ID; then its [name] tells the maker.
 String markOf(String provider, [String model = '', String name = '']) {
-  switch (provider.toLowerCase()) {
+  final p = provider.trim().toLowerCase();
+  final maker = makerOf(model) ?? makerOf(name);
+  switch (p) {
     case 'mu':
       return 'mu';
     case 'local':
-      final maker = makerOf(model) ?? makerOf(name);
       return maker == null ? 'local' : 'local:$maker';
+    case 'opencode':
+      return maker == null ? 'opencode' : 'local:$maker';
   }
-  return providerOf(provider, model);
+  final known = providerOf(provider, model);
+  if (known.isNotEmpty) return known;
+  if (maker != null) return 'local:$maker';
+  final label = name.trim().isNotEmpty ? name.trim() : provider.trim();
+  if (label.isNotEmpty) {
+    final first = RegExp(r'[A-Za-z0-9]').firstMatch(label)?.group(0) ?? label[0];
+    return 'letter:${first.toUpperCase()}';
+  }
+  return '';
 }
 
-/// The provider's own logo (for a local model its maker's), drawn from its vector outline so it is sharp at any size.
+/// The provider's own logo (for a local or OpenCode model its maker's), drawn from its vector outline so it is sharp
+/// at any size. An unknown provider gets a neutral tile with the first letter of its name, never an empty space.
 class ProviderMark extends StatelessWidget {
   const ProviderMark({super.key, required this.provider, this.model = '', this.name = '', this.size = 16});
 
@@ -28,10 +41,36 @@ class ProviderMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final mark = markOf(provider, model, name);
+    if (mark.startsWith('letter:')) {
+      final ch = mark.substring(7);
+      return ExcludeSemantics(
+        child: Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: MuColors.bg2,
+            borderRadius: BorderRadius.circular(size * 0.28),
+            border: Border.all(color: MuColors.lineStrong, width: 1),
+          ),
+          child: Text(
+            ch,
+            textScaler: TextScaler.noScaling,
+            style: TextStyle(
+              fontSize: size * 0.62,
+              fontWeight: FontWeight.w600,
+              height: 1,
+              color: MuColors.ink2,
+            ),
+          ),
+        ),
+      );
+    }
     return ExcludeSemantics(
       child: SizedBox.square(
         dimension: size,
-        child: CustomPaint(painter: _MarkPainter(markOf(provider, model, name), MuColors.isLight)),
+        child: CustomPaint(painter: _MarkPainter(mark, MuColors.isLight)),
       ),
     );
   }
@@ -67,6 +106,12 @@ class _MarkPainter extends CustomPainter {
         }
       case 'grok':
         canvas.drawPath(_grokPath, Paint()..color = MuColors.ink2);
+      case 'opencode': // upright rectangle frame (desktop assets/providers/opencode.svg, 16x16 -> 24x24)
+        final frame = Paint()
+          ..color = light ? const Color(0xFF475569) : const Color(0xFF94A3B8)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.4;
+        canvas.drawRRect(RRect.fromLTRBR(5.25, 2.7, 18.75, 21.3, const Radius.circular(1.8)), frame);
       case 'mu':
         for (var i = 0; i < 3; i++) {
           canvas.drawPath(_muPath, Paint()..color = MuColors.signal);

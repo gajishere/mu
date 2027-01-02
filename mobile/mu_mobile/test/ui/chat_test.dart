@@ -3,7 +3,6 @@ import 'package:mu_mobile/protocol/protocol.dart';
 import 'package:mu_mobile/ui/material.dart';
 import 'package:mu_mobile/ui/markdown/markdown_view.dart';
 import 'package:mu_mobile/ui/widgets/common.dart';
-import 'package:mu_mobile/ui/widgets/pressable.dart';
 import 'package:mu_mobile/ui/widgets/composer.dart';
 import 'package:mu_mobile/ui/widgets/checklist_card.dart';
 import 'package:mu_mobile/ui/widgets/entry_rows.dart';
@@ -195,41 +194,42 @@ void main() {
     await rig.shutdown(t);
   });
 
-  testWidgets('while running Send waits for the step; holding it offers "Send now", which steers', (t) async {
+  testWidgets('while running, Queue sends with steer: false and Send now sends with steer: true', (t) async {
     final rig = Rig();
     await pumpApp(t, rig);
     await rig.connect(t, fixture('snapshot_running'));
     expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
     await t.enterText(composerField(), 'also add docs');
-    await t.pump();
+    await settle(t);
+    expect(find.text('Queue'), findsOneWidget);
+    expect(find.text('Send now'), findsOneWidget);
     await t.runAsync(() async {
-      await t.tap(find.byIcon(Icons.arrow_upward_rounded));
+      await t.tap(find.text('Queue'));
       await Future<void>.delayed(const Duration(milliseconds: 20));
     });
-    await t.pump();
+    await settle(t);
+    expect(rig.fake.sentOf('send_prompt'), hasLength(1));
     expect(rig.fake.sentOf('send_prompt').single.params['steer'], false);
 
     await t.enterText(composerField(), 'stop that, do this instead');
-    await t.pump();
-    await t.longPress(find.byIcon(Icons.arrow_upward_rounded));
     await settle(t);
     await t.runAsync(() async {
       await t.tap(find.text('Send now'));
       await Future<void>.delayed(const Duration(milliseconds: 20));
     });
-    await t.pump();
+    await settle(t);
+    expect(rig.fake.sentOf('send_prompt'), hasLength(2));
     expect(rig.fake.sentOf('send_prompt').last.params['steer'], true);
     await rig.shutdown(t);
   });
 
-  testWidgets('Stop needs an inline confirmation and sits 16 dp or more away from Send', (t) async {
+  testWidgets('Stop needs an inline confirmation and shares one button with Send', (t) async {
     final rig = Rig();
     await pumpApp(t, rig);
     await rig.connect(t, fixture('snapshot_running'));
-    Rect target(IconData i) => t.getRect(find.ancestor(of: find.byIcon(i), matching: find.byType(Pressable)).first);
-    final stop = target(Icons.stop_rounded);
-    final send = target(Icons.arrow_upward_rounded);
-    expect(send.left - stop.right, greaterThanOrEqualTo(16)); // >= 16 dp between the two hit targets
+    expect(find.byKey(const ValueKey('composer-action')), findsOneWidget);
+    expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_upward_rounded), findsNothing);
 
     await t.tap(find.byIcon(Icons.stop_rounded));
     await settle(t);

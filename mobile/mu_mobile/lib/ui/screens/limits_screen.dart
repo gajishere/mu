@@ -1,5 +1,6 @@
 import '../../protocol/protocol.dart';
 import '../core_scope.dart';
+import '../format.dart';
 import '../material.dart';
 import '../squad_logic.dart';
 import '../theme.dart';
@@ -32,30 +33,29 @@ class LimitsScreen extends StatelessWidget {
                 listenable: store.quotas,
                 builder: (context, _) {
                   final q = store.quotas.value;
-                  final all = [
-                    ('Claude', 'claude', q.claude),
-                    ('Codex', 'openai', q.codex),
-                    ('Gemini', 'gemini', q.gemini),
-                    if (q.grok != null) ('Grok', 'grok', q.grok),
-                  ];
-                  final metered = [for (final p in all) if (p.$3 case final u? when u.fiveHour != null || u.weekly != null || u.monthly != null) p];
-                  final silent = [for (final p in all) if (!metered.contains(p)) p];
+                  final all = q.entries;
+                  final metered = [for (final p in all) if (p.hasWindows) p];
+                  final silent = [for (final p in all) if (!p.hasWindows) p];
                   return ListView(
                     padding: EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, MuSpace.x6 + MediaQuery.viewPaddingOf(context).bottom),
                     children: [
                       if (q.pace.isNotEmpty) const PaceStrip(),
-                      for (final (name, provider, quota) in metered) _ProviderCard(name: name, provider: provider, q: quota!),
+                      for (final entry in metered) _ProviderCard(entry: entry),
                       if (silent.isNotEmpty)
                         MuGroup(
                           inset: MuSpace.x4 + MuIcon.md + MuSpace.x3,
                           children: [
-                            for (final (name, provider, quota) in silent)
+                            for (final entry in silent)
                               MuRow(
-                                leading: ProviderMark(provider: provider, size: MuIcon.md),
-                                title: name,
-                                // Google reports limits only for some plans: nothing is missing then.
-                                subtitle: provider == 'gemini' || quota != null ? 'No usage meter for this plan' : 'No usage yet. Sign in on the desktop.',
-                                trailing: quota == null || quota.plan.isEmpty ? null : MuChip(label: quota.plan),
+                                leading: ProviderMark(provider: entry.provider, name: entry.name, size: MuIcon.md),
+                                title: entry.name,
+                                // Google reports limits only for some plans; a desktop note wins when given.
+                                subtitle: entry.note.isNotEmpty
+                                    ? entry.note
+                                    : (providerOf(entry.provider) == 'gemini' || entry.plan.isNotEmpty
+                                        ? 'No usage meter for this plan'
+                                        : 'No usage yet. Sign in on the desktop.'),
+                                trailing: entry.plan.isEmpty ? null : MuChip(label: entry.plan),
                               ),
                           ],
                         ),
@@ -124,26 +124,24 @@ class UsageBar extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _ProviderCard extends StatelessWidget {
-  const _ProviderCard({required this.name, required this.provider, required this.q});
-  final String name, provider;
-  final ProviderQuota q;
+  const _ProviderCard({required this.entry});
+  final QuotaEntry entry;
 
   @override
   Widget build(BuildContext context) => MuCard(
         margin: const EdgeInsets.only(bottom: MuSpace.x3),
         header: Row(
           children: [
-            ProviderMark(provider: provider, size: MuIcon.md),
+            ProviderMark(provider: entry.provider, name: entry.name, size: MuIcon.md),
             const SizedBox(width: MuSpace.x3),
-            Expanded(child: Text(name, style: MuText.headline)),
-            if (q.plan.isNotEmpty) MuChip(label: q.plan),
+            Expanded(child: Text(entry.name, style: MuText.headline)),
+            if (entry.plan.isNotEmpty) MuChip(label: entry.plan),
           ],
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            for (final (label, w) in [('5-hour', q.fiveHour), ('Weekly', q.weekly), ('Monthly', q.monthly)])
-              if (w != null) _Window(label: label, who: name, w: w),
+            for (final w in entry.windows) _Window(label: w.label.isEmpty ? 'Usage' : w.label, who: entry.name, w: w),
           ],
         ),
       );

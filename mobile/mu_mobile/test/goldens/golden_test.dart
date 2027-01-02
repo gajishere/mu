@@ -607,9 +607,159 @@ void main() {
       final models = await open(t, '', snapshot: withMuAgent(), size: const Size(360, 780), textScale: scale, setup: catalog);
       unawaited(ModelsScreen.open(t.element(find.byType(TabBar))));
       await settle(t);
+      if (name == '360') await _shot(t, 'models_360');
       await t.tap(find.bySemanticsLabel(RegExp('^Lead: ')));
       await _shot(t, 'model_sheet_$name');
       await models.shutdown(t);
     }
+  });
+
+  testWidgets('composer states at 360 dp (idle, running empty, running with text, typing)', (t) async {
+    // 1. Composer idle at 360 dp
+    final idle = await open(t, 'snapshot_idle', size: const Size(360, 780));
+    await _shot(t, 'composer_idle_360');
+    await idle.shutdown(t);
+
+    // 2. Composer running empty (Stop button) at 360 dp
+    final runningSnap = cloneMap(fixture('snapshot_running'));
+    final active = runningSnap['active_session'] as Map<String, dynamic>;
+    active['mode'] = 'build';
+    ((active['nodes'] as List).first as Map<String, dynamic>)
+      ..['model'] = 'Claude Opus 5.6'
+      ..['effort'] = '';
+    final running = await open(t, '', snapshot: runningSnap, size: const Size(360, 780));
+    await _shot(t, 'composer_running_empty_360');
+
+    // 3. Composer running with text (Queue + Send now + icon-only model chip) at 360 dp
+    final field = find.byType(TextField);
+    await t.enterText(field, 'Also add a unit test for the guard');
+    await settle(t);
+    await _shot(t, 'composer_running_text_360');
+    await running.shutdown(t);
+
+    // 4. Composer typing while idle at 360 dp (model chip + Send button)
+    final idleSnap = cloneMap(fixture('snapshot_idle'));
+    final idleActive = idleSnap['active_session'] as Map<String, dynamic>;
+    idleActive['mode'] = 'build';
+    ((idleActive['nodes'] as List).first as Map<String, dynamic>)
+      ..['model'] = 'Claude Opus 5.6'
+      ..['effort'] = '';
+    final typing = await open(t, '', snapshot: idleSnap, size: const Size(360, 780));
+    await t.enterText(find.byType(TextField), 'Explain the new layout');
+    await settle(t);
+    await _shot(t, 'composer_typing_360');
+    await typing.shutdown(t);
+  });
+
+  for (final light in [false, true]) {
+    final suffix = light ? '_light' : '';
+    testWidgets('finished turn with tool summary$suffix', (t) async {
+      final snap = cloneMap(fixture('snapshot_idle'));
+      (snap['active_session'] as Map<String, dynamic>)['entries'] = [
+        {'kind': 'prompt', 'id': 'p1', 'text': 'Refactor the composer and run the tests.', 'time': '14:00', 'badge': ''},
+        {
+          'kind': 'turn',
+          'id': 't1',
+          'role': 'Lead',
+          'model': 'Claude Opus 5.6',
+          'provider': 'claude',
+          'streaming': false,
+          'duration': '12s',
+          'tokens': '1.4k',
+          'body': 'Done. Stop and Send now share one morphing button at the right end of the composer, and all tests pass.',
+          'tools': [
+            {'verb': 'Read', 'target': 'lib/ui/widgets/composer.dart'},
+            {'verb': 'Read', 'target': 'lib/ui/motion.dart'},
+            {'verb': 'Read', 'target': 'lib/ui/theme.dart'},
+            {'verb': 'Read', 'target': 'test/ui/chat_test.dart'},
+            {'verb': 'Edit', 'target': 'lib/ui/widgets/composer.dart', 'added': 76, 'removed': 65},
+            {'verb': 'Edit', 'target': 'test/ui/chat_test.dart', 'added': 12, 'removed': 8},
+            {'verb': 'Bash', 'target': 'flutter analyze --no-fatal-infos'},
+            {'verb': 'Bash', 'target': 'flutter test test/ui/chat_test.dart'},
+            {'verb': 'Bash', 'target': 'flutter test'},
+          ],
+        },
+      ];
+      final rig = await open(t, '', snapshot: snap, setup: light ? paper : null);
+      await _shot(t, 'chat_tool_summary$suffix');
+      await rig.shutdown(t);
+    });
+  }
+
+  testWidgets('add stage role step', (t) async {
+    final rig = await open(t, '', snapshot: withMuAgent(), setup: (r) {
+      catalog(r);
+      final prev = r.fake.responder;
+      r.fake.responder = (a, p) => a == 'stage_roles'
+          ? Reply(ok: true, data: (fixture('replies')['stage_roles'] as Map).cast<String, dynamic>())
+          : prev?.call(a, p);
+    });
+    unawaited(ModelsScreen.open(t.element(find.byType(TabBar))));
+    await settle(t);
+    await t.scrollUntilVisible(find.text('Add a model'), 200, scrollable: find.byType(Scrollable).last);
+    await t.tap(find.text('Add a model'));
+    await settle(t);
+    await _shot(t, 'add_stage_roles');
+    await t.drag(find.text('What should it do?'), const Offset(0, -300));
+    await settle(t);
+    await t.tap(find.text('Worker').last);
+    await settle(t);
+    expect(find.text('Add Worker'), findsOneWidget);
+    await _shot(t, 'add_stage_model');
+    await rig.shutdown(t);
+  });
+
+  testWidgets('usage with OpenCode and unknown provider', (t) async {
+    final snap = cloneMap(fixture('snapshot_running'));
+    snap['quotas'] = {
+      'list': [
+        {
+          'id': 'claude',
+          'name': 'Claude',
+          'provider': 'claude',
+          'plan': 'Max',
+          'note': null,
+          'windows': [
+            {'label': '5-hour', 'used_pct': 42.0, 'reset': '1h 2m'},
+            {'label': 'Weekly', 'used_pct': 91.0, 'reset': '3d'},
+          ],
+        },
+        {
+          'id': 'opencode',
+          'name': 'OpenCode',
+          'provider': 'opencode',
+          'plan': 'Go',
+          'note': null,
+          'windows': [
+            {'label': '5-hour', 'used_pct': 18.0, 'reset': '3h'},
+            {'label': 'Weekly', 'used_pct': 45.0, 'reset': '4d'},
+            {'label': 'Monthly', 'used_pct': 62.0, 'reset': '15d'},
+          ],
+        },
+        {
+          'id': 'acme',
+          'name': 'Acme AI',
+          'provider': 'acme',
+          'plan': 'Team',
+          'note': null,
+          'windows': [
+            {'label': 'Daily', 'used_pct': 74.0, 'reset': '6h'},
+          ],
+        },
+        {
+          'id': 'gemini',
+          'name': 'Gemini',
+          'provider': 'gemini',
+          'plan': null,
+          'note': 'Google AI Ultra via Pi: separate monthly allowance (no meter yet)',
+          'windows': <dynamic>[],
+        },
+      ],
+    };
+    final rig = await open(t, '', snapshot: snap, session: false);
+    await t.tap(find.byIcon(Icons.speed_rounded));
+    await settle(t);
+    await _shot(t, 'usage_providers');
+    await rig.shutdown(t);
   });
 }

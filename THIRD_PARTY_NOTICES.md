@@ -14,6 +14,14 @@ NOTICE file. The full license text is in `THIRD_PARTY_LICENSES.txt`.
 Two of those crates are kept in this repository with changes (listed above `[patch.crates-io]` in `Cargo.toml`),
 each with its license: `vendor/gpui-pre/LICENSE-APACHE` and `vendor/gpui-pre-windows/LICENSE-APACHE`.
 
+## Zstandard (BSD-3-Clause), via zstd / zstd-safe / zstd-sys
+
+Stream compression for the phone link uses `zstd` 0.13.6, `zstd-safe` 7.4.2, and `zstd-sys` 2.2.1+zstd.1.6.0
+(BSD-3-Clause, Copyright (c) 2026 Alexandre Bury), which bundles the Zstandard 1.6.0 C library (Copyright (c)
+Meta Platforms, Inc. and affiliates, <https://github.com/facebook/zstd>, dual-licensed BSD-3-Clause / GPL-2.0
+and used by mu under the 3-clause BSD license; legacy decoders Copyright (C) 2013-2016 Yann Collet under
+BSD-2-Clause). The full license texts are in `THIRD_PARTY_LICENSES.txt`.
+
 ## Lucide icons (ISC and MIT), via gpui-kit-assets
 
 The icon set bundled by `gpui-kit-assets` 0.12.0 is Lucide. Its `LICENSE-LUCIDE` reads:

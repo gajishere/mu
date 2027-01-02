@@ -24,10 +24,12 @@ class MuCore with WidgetsBindingObserver {
     required this.store,
     required this.notifications,
     required this.tickets,
-  }) {
+    MuScheduler scheduler = const SystemScheduler(),
+  }) : _scheduler = scheduler {
     store.snapshot.addListener(_onSnapshot);
     connection.addListener(_onConnection);
     notifications.stayConnected.addListener(_onStayChanged);
+    _evSub = transport.events.listen(_onTransportEvent);
   }
 
   final MuTransport transport;
@@ -35,10 +37,82 @@ class MuCore with WidgetsBindingObserver {
   final SessionStore store;
   final NotificationService notifications;
   final TicketStore tickets;
+  final MuScheduler _scheduler;
+  late final StreamSubscription<TransportEvent> _evSub;
 
   /// Light or dark as the user chose it; null follows the phone.
   final ValueNotifier<Brightness?> appearance = ValueNotifier<Brightness?>(null);
   static const prefAppearance = 'mu_appearance';
+
+  /// Bytes transferred (UDP level) during the current calendar month.
+  final ValueNotifier<int> dataUsedThisMonth = ValueNotifier<int>(0);
+  static const prefDataUsage = 'mu_data_usage';
+  String _usageMonth = '';
+  int _storedMonthBytes = 0;
+  int _lastSampledNativeBytes = 0;
+  DateTime? _lastUsageSavedAt;
+  bool _usageDirty = false;
+
+  static String _monthKey(DateTime t) => '${t.year}-${t.month.toString().padLeft(2, '0')}';
+
+  /// Formats a byte count for display (e.g. `'12.4 MB'`).
+  static String formatDataUsage(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
+
+  int _readNativeBytes() {
+    final t = transport;
+    return t is TrafficStatsProvider ? (t as TrafficStatsProvider).bytesUsed() : 0;
+  }
+
+  /// Refreshes [dataUsedThisMonth] from the native transport and persists at most once a minute
+  /// (or immediately when [forceSave] is true).
+  void refreshDataUsage({bool forceSave = false}) {
+    if (_disposed) return;
+    final now = _scheduler.now();
+    final month = _monthKey(now);
+    final native = _readNativeBytes();
+    final delta = native >= _lastSampledNativeBytes ? native - _lastSampledNativeBytes : native;
+    _lastSampledNativeBytes = native;
+    if (_usageMonth.isEmpty) {
+      _usageMonth = month;
+    } else if (_usageMonth != month) {
+      _usageMonth = month;
+      _storedMonthBytes = 0;
+      _usageDirty = true;
+    }
+    if (delta > 0) {
+      _storedMonthBytes += delta;
+      _usageDirty = true;
+    }
+    dataUsedThisMonth.value = _storedMonthBytes;
+    final due = forceSave ||
+        _lastUsageSavedAt == null ||
+        now.difference(_lastUsageSavedAt!) >= const Duration(minutes: 1);
+    if (_usageDirty && due) {
+      _usageDirty = false;
+      _lastUsageSavedAt = now;
+      unawaited(tickets.saveText(prefDataUsage, '$_usageMonth $_storedMonthBytes'));
+    }
+  }
+
+  Future<void> _loadDataUsage() async {
+    final raw = (await tickets.loadText(prefDataUsage)).trim();
+    if (_disposed) return;
+    final now = _scheduler.now();
+    final month = _monthKey(now);
+    _usageMonth = month;
+    final parts = raw.split(' ');
+    if (parts.length == 2 && parts[0] == month) {
+      _storedMonthBytes = int.tryParse(parts[1]) ?? 0;
+    } else {
+      _storedMonthBytes = 0;
+    }
+    refreshDataUsage();
+  }
 
   Future<void> setAppearance(Brightness? b) async {
     appearance.value = b;
@@ -49,6 +123,8 @@ class MuCore with WidgetsBindingObserver {
   String? initError;
 
   bool _foreground = true;
+  bool _hidden = false;
+  bool _desktopHasWatch = false;
   bool _disposed = false;
   bool _started = false;
   ConnState _lastState = ConnState.unpaired;
@@ -123,8 +199,14 @@ class MuCore with WidgetsBindingObserver {
       probe: () => store.send(MuCommand.state(), timeout: const Duration(seconds: 5)),
     );
     final notif = notifications ?? NotificationService(tickets: tk, scheduler: scheduler);
-    final core = MuCore(transport: tr, connection: conn, store: store, notifications: notif, tickets: tk)
-      ..initError = initError;
+    final core = MuCore(
+      transport: tr,
+      connection: conn,
+      store: store,
+      notifications: notif,
+      tickets: tk,
+      scheduler: scheduler,
+    )..initError = initError;
     return core;
   }
 
@@ -134,6 +216,7 @@ class MuCore with WidgetsBindingObserver {
     _started = true;
     WidgetsBinding.instance.addObserver(this);
     appearance.value = Brightness.values.asNameMap()[await tickets.loadText(prefAppearance)];
+    await _loadDataUsage();
     // The launch-notification tap is held in [openSession] until the connection delivers its
     // first snapshot (selecting before that would be refused as `not_connected`).
     unawaited(notifications.init(onOpenSession: openSession).whenComplete(() {
@@ -163,14 +246,36 @@ class MuCore with WidgetsBindingObserver {
     final fg = state == AppLifecycleState.resumed;
     _foreground = fg;
     connection.setForeground(fg);
+    final nextHidden = state == AppLifecycleState.hidden || state == AppLifecycleState.paused
+        ? true
+        : (fg ? false : _hidden);
+    final hiddenChanged = nextHidden != _hidden;
+    _hidden = nextHidden;
     final t = transport;
-    if (t is FfiTransport) t.hidden = state == AppLifecycleState.hidden || state == AppLifecycleState.paused;
+    if (t is FfiTransport) t.hidden = _hidden;
+    if (hiddenChanged) {
+      if (_desktopHasWatch && connection.isConnected) {
+        unawaited(transport.request('watch', {'on': !_hidden}));
+      }
+      if (_hidden) refreshDataUsage(forceSave: true);
+    }
     if (fg) unawaited(notifications.onForeground());
+  }
+
+  void _onTransportEvent(TransportEvent e) {
+    if (_disposed) return;
+    if (e is WelcomeEvent) {
+      _desktopHasWatch = e.caps.watch;
+      if (_desktopHasWatch && _hidden) {
+        unawaited(transport.request('watch', const {'on': false}));
+      }
+    }
   }
 
   void _onSnapshot() {
     if (_disposed) return;
     _gotSnapshot = true;
+    refreshDataUsage();
     if (_notificationsReady) notifications.onSnapshot(store.current, foreground: _foreground);
     _flushPendingSession();
   }
@@ -194,12 +299,15 @@ class MuCore with WidgetsBindingObserver {
 
   void dispose() {
     if (_disposed) return;
+    refreshDataUsage(forceSave: true);
     _disposed = true;
     _pendingSession = null;
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(_evSub.cancel());
     store.snapshot.removeListener(_onSnapshot);
     connection.removeListener(_onConnection);
     notifications.stayConnected.removeListener(_onStayChanged);
+    dataUsedThisMonth.dispose();
     connection.dispose();
     store.dispose();
     notifications.dispose();
