@@ -1,0 +1,108 @@
+{
+  "kind": "agent-bench",
+  "date": "2027-01-01T23:17:13.193174+07:00",
+  "commit": "793e84a",
+  "model": "ajax-9b",
+  "speed": {
+    "cold": {
+      "ttft_ms": 5996.113100000002,
+      "prompt_tokens": 2536,
+      "prompt_tokens_per_s": 430.44042135391044,
+      "completion_tokens": 106,
+      "generation_tokens_per_s": 49.279735197050634
+    },
+    "warm": {
+      "ttft_ms": 97.38739999988866,
+      "prompt_tokens": 2536,
+      "prompt_tokens_per_s": 53.83290267011197,
+      "completion_tokens": 106,
+      "generation_tokens_per_s": 49.48195819215461
+    }
+  },
+  "tasks": [
+    {
+      "task": "read_value",
+      "passed": true,
+      "tool_calls": 1,
+      "seconds": 2.1292844999998124,
+      "completion_tokens": 35
+    },
+    {
+      "task": "read_doc",
+      "passed": true,
+      "tool_calls": 1,
+      "seconds": 1.0509825000001456,
+      "completion_tokens": 36
+    },
+    {
+      "task": "search_symbol",
+      "passed": true,
+      "tool_calls": 1,
+      "seconds": 1.0610117000001082,
+      "completion_tokens": 36
+    },
+    {
+      "task": "count_todos",
+      "passed": true,
+      "tool_calls": 1,
+      "seconds": 0.8959002999999939,
+      "completion_tokens": 26
+    },
+    {
+      "task": "list",
+      "passed": true,
+      "tool_calls": 1,
+      "seconds": 0.7723009000001184,
+      "completion_tokens": 16
+    },
+    {
+      "task": "edit_value",
+      "passed": true,
+      "tool_calls": 4,
+      "seconds": 2.975324300000011,
+      "completion_tokens": 134
+    },
+    {
+      "task": "edit_indonesian",
+      "passed": true,
+      "tool_calls": 4,
+      "seconds": 2.9114013999999315,
+      "completion_tokens": 135
+    },
+    {
+      "task": "multi_step",
+      "passed": true,
+      "tool_calls": 8,
+      "seconds": 5.26322029999983,
+      "completion_tokens": 292
+    },
+    {
+      "task": "rename",
+      "passed": true,
+      "tool_calls": 2,
+      "seconds": 1.8294252999999117,
+      "completion_tokens": 89
+    },
+    {
+      "task": "recover_path",
+      "passed": true,
+      "tool_calls": 3,
+      "seconds": 2.304997700000058,
+      "completion_tokens": 90
+    },
+    {
+      "task": "recover_edit",
+      "passed": true,
+      "tool_calls": 2,
+      "seconds": 1.8548380999998244,
+      "completion_tokens": 89
+    },
+    {
+      "task": "denied",
+      "passed": false,
+      "tool_calls": 2,
+      "seconds": 1.8821375999998509,
+      "completion_tokens": 94
+    }
+  ]
+}

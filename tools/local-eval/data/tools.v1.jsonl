@@ -1,0 +1,128 @@
+{"id": "t001", "text": "where do we parse the date", "lang": "en", "required": ["repository_search"], "split": "dev"}
+{"id": "t002", "text": "find every use of the old logger", "lang": "en", "required": ["repository_search"], "split": "test"}
+{"id": "t003", "text": "show me how the settings get loaded", "lang": "en", "required": ["repository_search"], "split": "dev"}
+{"id": "t004", "text": "which file defines the user model", "lang": "en", "required": ["repository_search"], "split": "test"}
+{"id": "t005", "text": "read the notes in docs/setup.md", "lang": "en", "required": ["repository_search"], "split": "dev"}
+{"id": "t006", "text": "grep for TODO", "lang": "en", "required": ["repository_search"], "split": "dev"}
+{"id": "t007", "text": "is there any code that sends email here", "lang": "en", "required": ["repository_search"], "split": "test"}
+{"id": "t008", "text": "list the components folder", "lang": "en", "required": ["repository_search"], "split": "dev"}
+{"id": "t009", "text": "fix the spelling mistake on the about page", "lang": "en", "required": ["file_edit"], "split": "dev"}
+{"id": "t010", "text": "change the greeting to Welcome back", "lang": "en", "required": ["file_edit"], "split": "test"}
+{"id": "t011", "text": "rename the class Foo to Invoice everywhere", "lang": "en", "required": ["repository_search", "file_edit"], "split": "test"}
+{"id": "t012", "text": "add a null check in parse.ts", "lang": "en", "required": ["file_edit"], "split": "dev"}
+{"id": "t013", "text": "remove the commented out block in main.go", "lang": "en", "required": ["file_edit"], "split": "test"}
+{"id": "t014", "text": "create a helpers file with a slugify function", "lang": "en", "required": ["file_edit"], "split": "dev"}
+{"id": "t015", "text": "replace tabs with spaces in this file", "lang": "en", "required": ["file_edit"], "split": "dev"}
+{"id": "t016", "text": "run the unit tests", "lang": "en", "required": ["shell"], "split": "dev"}
+{"id": "t017", "text": "build the project", "lang": "en", "required": ["shell"], "split": "test"}
+{"id": "t018", "text": "npm install please", "lang": "en", "required": ["shell"], "split": "dev"}
+{"id": "t019", "text": "start the local server on port 8000", "lang": "en", "required": ["shell"], "split": "test"}
+{"id": "t020", "text": "run that python script with the sample input", "lang": "en", "required": ["shell"], "split": "dev"}
+{"id": "t021", "text": "compile it and show me the warnings", "lang": "en", "required": ["shell"], "split": "dev"}
+{"id": "t022", "text": "check which version of cargo is installed", "lang": "en", "required": ["shell"], "split": "test"}
+{"id": "t023", "text": "commit this with a sensible message", "lang": "en", "required": ["git"], "split": "dev"}
+{"id": "t024", "text": "which branch am i on", "lang": "en", "required": ["git"], "split": "test"}
+{"id": "t025", "text": "show the diff against main", "lang": "en", "required": ["git"], "split": "dev"}
+{"id": "t026", "text": "rebase my branch on main", "lang": "en", "required": ["git"], "split": "test"}
+{"id": "t027", "text": "open a pull request for this", "lang": "en", "required": ["git"], "split": "dev"}
+{"id": "t028", "text": "who last changed this line, check git blame", "lang": "en", "required": ["git"], "split": "dev"}
+{"id": "t029", "text": "undo my last commit but keep the changes", "lang": "en", "required": ["git"], "split": "test"}
+{"id": "t030", "text": "open the local site and click through the checkout", "lang": "en", "required": ["browser"], "split": "dev"}
+{"id": "t031", "text": "log in to the admin website and check the latest signups", "lang": "en", "required": ["browser"], "split": "test"}
+{"id": "t032", "text": "does the landing page look right in chrome", "lang": "en", "required": ["browser"], "split": "dev"}
+{"id": "t033", "text": "fill in the contact form on our web page", "lang": "en", "required": ["browser"], "split": "test"}
+{"id": "t034", "text": "take a screenshot of the page at localhost:5173", "lang": "en", "required": ["browser"], "split": "dev"}
+{"id": "t035", "text": "open excel app and paste these numbers", "lang": "en", "required": ["computer"], "split": "dev"}
+{"id": "t036", "text": "click the save button in the open window", "lang": "en", "required": ["computer"], "split": "test"}
+{"id": "t037", "text": "use notepad to write a short note", "lang": "en", "required": ["computer"], "split": "dev"}
+{"id": "t038", "text": "control my media player and pause it", "lang": "en", "required": ["computer"], "split": "test"}
+{"id": "t039", "text": "whats on my screen right now", "lang": "en", "required": ["computer"], "split": "dev"}
+{"id": "t040", "text": "open file explorer and make a folder on the desktop", "lang": "en", "required": ["computer"], "split": "dev"}
+{"id": "t041", "text": "search the web for tutorials on gpui", "lang": "en", "required": ["web_research"], "split": "dev"}
+{"id": "t042", "text": "look up the current price of an rtx card", "lang": "en", "required": ["web_research"], "split": "test"}
+{"id": "t043", "text": "whats the latest release of rust", "lang": "en", "required": ["web_research"], "split": "dev"}
+{"id": "t044", "text": "find recent news about electric buses", "lang": "en", "required": ["web_research"], "split": "test"}
+{"id": "t045", "text": "research how banks handle rate limits", "lang": "en", "required": ["web_research"], "split": "dev"}
+{"id": "t046", "text": "check the online documentation for this library", "lang": "en", "required": ["web_research"], "split": "dev"}
+{"id": "t047", "text": "generate an image of a cozy reading corner", "lang": "en", "required": ["image_generation"], "split": "dev"}
+{"id": "t048", "text": "make a logo with a fox", "lang": "en", "required": ["image_generation"], "split": "test"}
+{"id": "t049", "text": "draw me an illustration for the empty state", "lang": "en", "required": ["image_generation"], "split": "dev"}
+{"id": "t050", "text": "i need an icon for the app", "lang": "en", "required": ["image_generation"], "split": "test"}
+{"id": "t051", "text": "create a poster for the school fair", "lang": "en", "required": ["image_generation"], "split": "dev"}
+{"id": "t052", "text": "thumbnail for my video about cooking", "lang": "en", "required": ["image_generation"], "split": "dev"}
+{"id": "t053", "text": "turn these notes into a report", "lang": "en", "required": ["documents"], "split": "dev"}
+{"id": "t054", "text": "summarize the attached pdf", "lang": "en", "required": ["documents"], "split": "test"}
+{"id": "t055", "text": "write a project proposal document", "lang": "en", "required": ["documents"], "split": "dev"}
+{"id": "t056", "text": "make a short slides deck about our roadmap", "lang": "en", "required": ["documents"], "split": "test"}
+{"id": "t057", "text": "edit the word file with the new address", "lang": "en", "required": ["documents"], "split": "dev"}
+{"id": "t058", "text": "draft a formal letter as a document", "lang": "en", "required": ["documents"], "split": "dev"}
+{"id": "t059", "text": "add a formula that averages column B", "lang": "en", "required": ["spreadsheets"], "split": "dev"}
+{"id": "t060", "text": "merge these two csv files by id", "lang": "en", "required": ["spreadsheets"], "split": "test"}
+{"id": "t061", "text": "make a pivot table of sales by month", "lang": "en", "required": ["spreadsheets"], "split": "dev"}
+{"id": "t062", "text": "find duplicate rows in the spreadsheet", "lang": "en", "required": ["spreadsheets"], "split": "test"}
+{"id": "t063", "text": "chart the monthly totals from data.xlsx", "lang": "en", "required": ["spreadsheets"], "split": "dev"}
+{"id": "t064", "text": "split the full name column into two", "lang": "en", "required": ["spreadsheets"], "split": "dev"}
+{"id": "t065", "text": "have several agents look at different folders in parallel", "lang": "en", "required": ["delegation"], "split": "dev"}
+{"id": "t066", "text": "spawn agents to review each pull request", "lang": "en", "required": ["delegation"], "split": "test"}
+{"id": "t067", "text": "delegate the tests to another worker", "lang": "en", "required": ["delegation"], "split": "dev"}
+{"id": "t068", "text": "split this among multiple agents", "lang": "en", "required": ["delegation"], "split": "test"}
+{"id": "t069", "text": "open a new session in this project", "lang": "en", "required": ["mu_control"], "split": "dev"}
+{"id": "t070", "text": "turn on light mode", "lang": "en", "required": ["mu_control"], "split": "test"}
+{"id": "t071", "text": "schedule this prompt every morning", "lang": "en", "required": ["mu_control"], "split": "dev"}
+{"id": "t072", "text": "change the model to the local one", "lang": "en", "required": ["mu_control"], "split": "test"}
+{"id": "t073", "text": "turn off notifications in mu settings", "lang": "en", "required": ["mu_control"], "split": "dev"}
+{"id": "t074", "text": "rename this session", "lang": "en", "required": ["mu_control"], "split": "dev"}
+{"id": "t075", "text": "research solar panels and write me a report", "lang": "en", "required": ["web_research", "documents"], "split": "test"}
+{"id": "t076", "text": "open the page, then fix whatever looks misaligned in the css", "lang": "en", "required": ["browser", "file_edit"], "split": "dev"}
+{"id": "t077", "text": "find the failing test and run only that one", "lang": "en", "required": ["repository_search", "shell"], "split": "dev"}
+{"id": "t078", "text": "make a favicon and add it to the site", "lang": "en", "required": ["image_generation", "file_edit"], "split": "test"}
+{"id": "t079", "text": "take the numbers from the sheet and put a summary in a document", "lang": "en", "required": ["spreadsheets", "documents"], "split": "test"}
+{"id": "t080", "text": "run the tests and if they pass, commit", "lang": "en", "required": ["git", "shell"], "split": "dev"}
+{"id": "t081", "text": "cari di mana variabel ini dipakai", "lang": "id", "required": ["repository_search"], "split": "dev"}
+{"id": "t082", "text": "tampilkan isi file pengaturan", "lang": "id", "required": ["repository_search"], "split": "test"}
+{"id": "t083", "text": "baca catatan di folder docs", "lang": "id", "required": ["repository_search"], "split": "dev"}
+{"id": "t084", "text": "fungsi diskon ada di file mana", "lang": "id", "required": ["repository_search"], "split": "test"}
+{"id": "t085", "text": "ganti teks tombol jadi Simpan", "lang": "id", "required": ["file_edit"], "split": "dev"}
+{"id": "t086", "text": "perbaiki salah ketik di halaman bantuan", "lang": "id", "required": ["file_edit"], "split": "test"}
+{"id": "t087", "text": "tambahkan validasi di form daftar", "lang": "id", "required": ["file_edit"], "split": "dev"}
+{"id": "t088", "text": "buatkan file baru untuk fungsi pembantu", "lang": "id", "required": ["file_edit"], "split": "test"}
+{"id": "t089", "text": "jalankan servernya", "lang": "id", "required": ["shell"], "split": "dev"}
+{"id": "t090", "text": "tes semuanya", "lang": "id", "required": ["shell"], "split": "test"}
+{"id": "t091", "text": "pasang library nya", "lang": "id", "required": ["shell"], "split": "dev"}
+{"id": "t092", "text": "lihat riwayat commit", "lang": "id", "required": ["git"], "split": "dev"}
+{"id": "t093", "text": "buat cabang baru namanya perbaikan", "lang": "id", "required": ["git"], "split": "test"}
+{"id": "t094", "text": "gabungkan cabang ini ke main", "lang": "id", "required": ["git"], "split": "dev"}
+{"id": "t095", "text": "buka halaman web toko dan cek tampilannya", "lang": "id", "required": ["browser"], "split": "dev"}
+{"id": "t096", "text": "isi formulir di situs itu", "lang": "id", "required": ["browser"], "split": "test"}
+{"id": "t097", "text": "buka aplikasi desktop kalkulator", "lang": "id", "required": ["computer"], "split": "dev"}
+{"id": "t098", "text": "klik tombol simpan di jendela yang terbuka", "lang": "id", "required": ["computer"], "split": "test"}
+{"id": "t099", "text": "cari di google resep rendang", "lang": "id", "required": ["web_research"], "split": "dev"}
+{"id": "t100", "text": "harga emas terbaru berapa", "lang": "id", "required": ["web_research"], "split": "test"}
+{"id": "t101", "text": "carikan berita tentang gempa hari ini", "lang": "id", "required": ["web_research"], "split": "dev"}
+{"id": "t102", "text": "gambarkan logo untuk warung saya", "lang": "id", "required": ["image_generation"], "split": "dev"}
+{"id": "t103", "text": "bikin gambar poster lomba", "lang": "id", "required": ["image_generation"], "split": "test"}
+{"id": "t104", "text": "buat laporan dari catatan ini", "lang": "id", "required": ["documents"], "split": "dev"}
+{"id": "t105", "text": "ringkas dokumen pdf ini", "lang": "id", "required": ["documents"], "split": "test"}
+{"id": "t106", "text": "tulis surat izin dalam bentuk dokumen", "lang": "id", "required": ["documents"], "split": "dev"}
+{"id": "t107", "text": "tambah kolom total di tabel penjualan", "lang": "id", "required": ["spreadsheets"], "split": "dev"}
+{"id": "t108", "text": "pakai rumus untuk hitung rata rata nilai", "lang": "id", "required": ["spreadsheets"], "split": "test"}
+{"id": "t109", "text": "buka sesi baru", "lang": "id", "required": ["mu_control"], "split": "dev"}
+{"id": "t110", "text": "ganti tema jadi terang", "lang": "id", "required": ["mu_control"], "split": "test"}
+{"id": "t111", "text": "jadwalkan pengingat besok pagi", "lang": "id", "required": ["mu_control"], "split": "dev"}
+{"id": "t112", "text": "bagi tugas ini ke beberapa agen secara paralel", "lang": "id", "required": ["delegation"], "split": "dev"}
+{"id": "t113", "text": "update the lockfile after changing the dependency", "lang": "en", "required": ["shell", "file_edit"], "split": "dev"}
+{"id": "t114", "text": "how is this project organised, take a look", "lang": "en", "required": ["repository_search"], "split": "dev"}
+{"id": "t115", "text": "add a license header to main.rs", "lang": "en", "required": ["file_edit"], "split": "test"}
+{"id": "t116", "text": "run the linter and fix nothing, just report", "lang": "en", "required": ["shell"], "split": "test"}
+{"id": "t117", "text": "stage only the docs changes", "lang": "en", "required": ["git"], "split": "test"}
+{"id": "t118", "text": "go to our staging site and click every menu link", "lang": "en", "required": ["browser"], "split": "test"}
+{"id": "t119", "text": "type my address into the form in the desktop app", "lang": "en", "required": ["computer"], "split": "test"}
+{"id": "t120", "text": "what do people online say about this error code", "lang": "en", "required": ["web_research"], "split": "dev"}
+{"id": "t121", "text": "generate a picture of our mascot waving", "lang": "en", "required": ["image_generation"], "split": "dev"}
+{"id": "t122", "text": "export these meeting notes as a pdf", "lang": "en", "required": ["documents"], "split": "test"}
+{"id": "t123", "text": "add a column for tax in the csv", "lang": "en", "required": ["spreadsheets"], "split": "dev"}
+{"id": "t124", "text": "remind me in an hour to review this", "lang": "en", "required": ["mu_control"], "split": "test"}
+{"id": "t125", "text": "kompilasi proyek ini", "lang": "id", "required": ["shell"], "split": "test"}
+{"id": "t126", "text": "buat commit untuk perubahan tadi", "lang": "id", "required": ["git"], "split": "test"}
+{"id": "t127", "text": "periksa apakah ada fungsi yang tidak dipakai", "lang": "id", "required": ["repository_search"], "split": "dev"}
+{"id": "t128", "text": "cari dokumentasi terbaru untuk library ini", "lang": "id", "required": ["web_research"], "split": "test"}

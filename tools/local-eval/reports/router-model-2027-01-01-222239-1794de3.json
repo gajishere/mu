@@ -1,0 +1,149 @@
+{
+  "kind": "router-model",
+  "date": "2027-01-01T22:22:39.624669+07:00",
+  "commit": "",
+  "model": "qwen3.5-9b",
+  "few_shot": 0,
+  "datasets": {
+    "routing.v1": "89de9ab42db69386",
+    "tools.v1": "98cd379d871615a1"
+  },
+  "splits": {
+    "dev": {
+      "routing_examples": 141,
+      "capability_examples": 74,
+      "invalid_answers": 0,
+      "accuracy": 0.7588652482269503,
+      "acceptable_accuracy": 0.7588652482269503,
+      "confusion": [
+        [
+          37,
+          0,
+          0,
+          0
+        ],
+        [
+          8,
+          35,
+          0,
+          0
+        ],
+        [
+          5,
+          21,
+          35,
+          0
+        ]
+      ],
+      "under_routing": 0.24113475177304963,
+      "under_routing_advanced": 0.4262295081967213,
+      "over_routing": 0.0,
+      "capability_recall": 0.8598130841121495,
+      "capability_precision": 0.4444444444444444,
+      "suggest_recall": 0.9230769230769231,
+      "suggest_recall_without_core": 0.8823529411764706,
+      "calibration": [
+        {
+          "bucket": "<0.50",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.50-0.70",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.70-0.85",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": ">=0.85",
+          "n": 141,
+          "mean_confidence": 0.9553191489361715,
+          "accuracy": 0.7588652482269503
+        }
+      ],
+      "latency_ms": {
+        "p50": 950.9592000104021,
+        "p95": 1263.9274999964982
+      },
+      "tokens": {
+        "prompt": 47164,
+        "completion": 8256
+      }
+    },
+    "test": {
+      "routing_examples": 97,
+      "capability_examples": 54,
+      "invalid_answers": 0,
+      "accuracy": 0.7216494845360825,
+      "acceptable_accuracy": 0.7422680412371134,
+      "confusion": [
+        [
+          26,
+          0,
+          0,
+          0
+        ],
+        [
+          9,
+          18,
+          2,
+          0
+        ],
+        [
+          2,
+          14,
+          26,
+          0
+        ]
+      ],
+      "under_routing": 0.25773195876288657,
+      "under_routing_advanced": 0.38095238095238093,
+      "over_routing": 0.0,
+      "capability_recall": 0.8571428571428571,
+      "capability_precision": 0.4714285714285714,
+      "suggest_recall": 0.8620689655172413,
+      "suggest_recall_without_core": 0.7948717948717948,
+      "calibration": [
+        {
+          "bucket": "<0.50",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.50-0.70",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.70-0.85",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": ">=0.85",
+          "n": 97,
+          "mean_confidence": 0.9536082474226817,
+          "accuracy": 0.7216494845360825
+        }
+      ],
+      "latency_ms": {
+        "p50": 956.2502000044333,
+        "p95": 1271.8297999963397
+      },
+      "tokens": {
+        "prompt": 33137,
+        "completion": 5783
+      }
+    }
+  }
+}

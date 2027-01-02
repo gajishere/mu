@@ -1,0 +1,206 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "id": "qwen3.5-0.8b",
+      "name": "Qwen3.5 0.8B",
+      "version": "3.5",
+      "family": "qwen3.5",
+      "license": "Apache-2.0",
+      "source": {
+        "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF",
+        "revision": "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0"
+      },
+      "files": [
+        {
+          "role": "model",
+          "name": "Qwen3.5-0.8B-Q4_K_M.gguf",
+          "size": 532517120,
+          "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
+        },
+        {
+          "role": "mmproj",
+          "name": "mmproj-F16.gguf",
+          "save_as": "Qwen3.5-0.8B-mmproj-F16.gguf",
+          "size": 204987232,
+          "sha256": "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453"
+        }
+      ],
+      "quantization": "Q4_K_M",
+      "trained_context": 262144,
+      "default_context": 32768,
+      "capabilities": [
+        "tools",
+        "reasoning",
+        "vision"
+      ],
+      "kv_kib_per_token": 12,
+      "min_vram_mb": 2048,
+      "min_ram_mb": 8192,
+      "runtime": {
+        "min_build": 13865
+      }
+    },
+    {
+      "id": "qwen3.5-4b",
+      "name": "Qwen3.5 4B",
+      "version": "3.5",
+      "family": "qwen3.5",
+      "license": "Apache-2.0",
+      "source": {
+        "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
+        "revision": "e87f176479d0855a907a41277aca2f8ee7a09523"
+      },
+      "files": [
+        {
+          "role": "model",
+          "name": "Qwen3.5-4B-Q4_K_M.gguf",
+          "size": 2740937888,
+          "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+        },
+        {
+          "role": "mmproj",
+          "name": "mmproj-F16.gguf",
+          "save_as": "Qwen3.5-4B-mmproj-F16.gguf",
+          "size": 672423616,
+          "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864"
+        }
+      ],
+      "quantization": "Q4_K_M",
+      "trained_context": 262144,
+      "default_context": 32768,
+      "capabilities": [
+        "tools",
+        "reasoning",
+        "vision"
+      ],
+      "kv_kib_per_token": 32,
+      "min_vram_mb": 6144,
+      "min_ram_mb": 12288,
+      "runtime": {
+        "min_build": 13865
+      }
+    },
+    {
+      "id": "qwen3.5-9b",
+      "name": "Qwen3.5 9B",
+      "version": "3.5",
+      "family": "qwen3.5",
+      "license": "Apache-2.0",
+      "source": {
+        "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF",
+        "revision": "3885219b6810b007914f3a7950a8d1b469d598a5"
+      },
+      "files": [
+        {
+          "role": "model",
+          "name": "Qwen3.5-9B-Q4_K_M.gguf",
+          "size": 5680522464,
+          "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"
+        },
+        {
+          "role": "mmproj",
+          "name": "mmproj-F16.gguf",
+          "save_as": "Qwen3.5-9B-mmproj-F16.gguf",
+          "size": 918166080,
+          "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"
+        }
+      ],
+      "quantization": "Q4_K_M",
+      "trained_context": 262144,
+      "default_context": 32768,
+      "capabilities": [
+        "tools",
+        "reasoning",
+        "vision"
+      ],
+      "kv_kib_per_token": 32,
+      "min_vram_mb": 8192,
+      "min_ram_mb": 16384,
+      "runtime": {
+        "min_build": 13865
+      }
+    },
+    {
+      "id": "nemotron-3.5-bolt-e2b",
+      "name": "Nemotron 3.5 Bolt",
+      "version": "3.5",
+      "family": "nemotron-3.5-bolt",
+      "license": "OpenMDW-1.1",
+      "source": {
+        "url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E2B-2GB",
+        "revision": "e665aaf067ff0afb75a3501ed94d9350432632fd"
+      },
+      "files": [
+        {
+          "role": "model",
+          "name": "Nemotron-3.5-Bolt-E2B-Q4_K_M.gguf",
+          "size": 4094252352,
+          "sha256": "ca72b685d193c997f7a118aa00d95bf82b6ca69de7b91e540b4b602ac570c014"
+        }
+      ],
+      "quantization": "Q4_K_M",
+      "trained_context": 65536,
+      "default_context": 32768,
+      "capabilities": [
+        "tools",
+        "reasoning"
+      ],
+      "kv_kib_per_token": 6,
+      "min_vram_mb": 2048,
+      "min_ram_mb": 8192,
+      "runtime": {
+        "min_build": 13865
+      },
+      "ram_only_mb": 2380,
+      "first_choice": true
+    },
+    {
+      "id": "ajax-9b",
+      "name": "Ajax 9B",
+      "version": "1",
+      "family": "qwen3.5",
+      "license": "Apache-2.0",
+      "source": {
+        "url": "https://huggingface.co/pewdsiepie/Ajax-9B-GGUF",
+        "revision": "9b5d7f1e836ebf8c3d1061264aedfb482ced73ed"
+      },
+      "files": [
+        {
+          "role": "model",
+          "name": "ajax-base-Q4_K_M.gguf",
+          "size": 5780098720,
+          "sha256": "0484bdb9ce47c5ffc3f2bdee86c1a7a6a91ae3b31a1563baf73d707160b63723"
+        },
+        {
+          "role": "adapter",
+          "name": "ajax-adapter-f32.gguf",
+          "size": 346260896,
+          "sha256": "9829109f27c7cd01a9ab11e3e9a1a4d8ed1b000d776d373aad05aec43428184f"
+        },
+        {
+          "role": "mmproj",
+          "name": "mmproj-ajax-f16.gguf",
+          "size": 918165440,
+          "sha256": "c8cdf77cfff9640da21570a7cd9a520eba6385d38f4fd825a3b1a9c6dde16ec9"
+        }
+      ],
+      "quantization": "Q4_K_M",
+      "trained_context": 262144,
+      "default_context": 32768,
+      "capabilities": [
+        "tools",
+        "reasoning",
+        "vision"
+      ],
+      "kv_kib_per_token": 32,
+      "min_vram_mb": 8192,
+      "min_ram_mb": 16384,
+      "runtime": {
+        "min_build": 13865
+      },
+      "experimental": true,
+      "note": "Its author says it was trained for the tools of Odysseus and does not recommend it in other apps."
+    }
+  ]
+}

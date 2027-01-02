@@ -1,0 +1,149 @@
+{
+  "kind": "router-model",
+  "date": "2027-01-01T22:10:20.683894+07:00",
+  "commit": "1794de3",
+  "model": "qwen3.5-0.8b",
+  "few_shot": 0,
+  "datasets": {
+    "routing.v1": "89de9ab42db69386",
+    "tools.v1": "98cd379d871615a1"
+  },
+  "splits": {
+    "dev": {
+      "routing_examples": 141,
+      "capability_examples": 74,
+      "invalid_answers": 0,
+      "accuracy": 0.524822695035461,
+      "acceptable_accuracy": 0.6028368794326241,
+      "confusion": [
+        [
+          27,
+          8,
+          2,
+          0
+        ],
+        [
+          13,
+          27,
+          3,
+          0
+        ],
+        [
+          19,
+          22,
+          20,
+          0
+        ]
+      ],
+      "under_routing": 0.3829787234042553,
+      "under_routing_advanced": 0.6721311475409836,
+      "over_routing": 0.014184397163120567,
+      "capability_recall": 0.35514018691588783,
+      "capability_precision": 0.07755102040816327,
+      "suggest_recall": 0.7435897435897436,
+      "suggest_recall_without_core": 0.6078431372549019,
+      "calibration": [
+        {
+          "bucket": "<0.50",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.50-0.70",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.70-0.85",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": ">=0.85",
+          "n": 141,
+          "mean_confidence": 0.9265957446808529,
+          "accuracy": 0.524822695035461
+        }
+      ],
+      "latency_ms": {
+        "p50": 226.6123999870615,
+        "p95": 336.33979999285657
+      },
+      "tokens": {
+        "prompt": 47164,
+        "completion": 10630
+      }
+    },
+    "test": {
+      "routing_examples": 97,
+      "capability_examples": 54,
+      "invalid_answers": 0,
+      "accuracy": 0.422680412371134,
+      "acceptable_accuracy": 0.5257731958762887,
+      "confusion": [
+        [
+          15,
+          5,
+          6,
+          0
+        ],
+        [
+          11,
+          13,
+          5,
+          0
+        ],
+        [
+          13,
+          16,
+          13,
+          0
+        ]
+      ],
+      "under_routing": 0.41237113402061853,
+      "under_routing_advanced": 0.6904761904761905,
+      "over_routing": 0.061855670103092786,
+      "capability_recall": 0.4025974025974026,
+      "capability_precision": 0.082010582010582,
+      "suggest_recall": 0.6724137931034483,
+      "suggest_recall_without_core": 0.5128205128205128,
+      "calibration": [
+        {
+          "bucket": "<0.50",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.50-0.70",
+          "n": 0,
+          "mean_confidence": 0.0,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": "0.70-0.85",
+          "n": 1,
+          "mean_confidence": 0.8,
+          "accuracy": 0.0
+        },
+        {
+          "bucket": ">=0.85",
+          "n": 96,
+          "mean_confidence": 0.9239583333333345,
+          "accuracy": 0.4270833333333333
+        }
+      ],
+      "latency_ms": {
+        "p50": 230.01620000286493,
+        "p95": 357.66560000774916
+      },
+      "tokens": {
+        "prompt": 33137,
+        "completion": 7665
+      }
+    }
+  }
+}
