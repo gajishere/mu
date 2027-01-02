@@ -89,6 +89,8 @@ String humanErrorCode(String code, {bool isUnknownAction = false}) {
       return 'That worker is gone.';
     case 'stage_not_found':
       return 'That stage no longer exists.';
+    case 'mu_agent_lead_only':
+      return 'mu Agent can only be the lead.';
     case 'unknown_model' || 'unknown_effort':
       return 'The desktop does not know that model setting.';
     case 'error' || '':
@@ -127,7 +129,7 @@ void showMuSnack(BuildContext context, String message, {bool error = false, Snac
       content: Row(
         children: [
           if (error) ...[
-            Icon(Icons.error_outline_rounded, size: 18, color: MuColors.danger),
+            Icon(Icons.error_outline_rounded, size: MuIcon.md, color: MuColors.danger),
             const SizedBox(width: MuSpace.x2),
           ],
           Expanded(child: Text(message, style: MuText.bodySmall.copyWith(color: MuColors.ink1))),

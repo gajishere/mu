@@ -7,56 +7,41 @@ import 'pressable.dart';
 
 /// The lead's checklist in one line above the composer. Tap it for all steps, in a sheet: a list that opens in place
 /// can push its own close button off the screen.
-class ChecklistCard extends StatelessWidget {
-  const ChecklistCard({super.key});
+class StepsLine extends StatelessWidget {
+  const StepsLine(this.items, {super.key});
+  final List<ChecklistItem> items;
 
   @override
   Widget build(BuildContext context) {
-    final store = CoreScope.of(context).store;
-    return ValueListenableBuilder<List<ChecklistItem>>(
-      valueListenable: store.checklist,
-      builder: (context, items, _) {
-        if (items.isEmpty) return const SizedBox.shrink();
-        final (done, failed) = _counts(items);
-        final current = items.where((i) => i.status == ChecklistStatus.inProgress).firstOrNull ??
-            items.where((i) => i.status == ChecklistStatus.pending).firstOrNull;
-        return Container(
-          margin: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, 0),
-          decoration: muSurface(MuLevel.raised, radius: MuRadius.lg),
-          clipBehavior: Clip.antiAlias,
-          child: Pressable(
-            radius: 0,
-            semanticLabel: 'Steps, $done of ${items.length} done${failed > 0 ? ', $failed failed' : ''}. Show all',
-            onTap: () => showMuSheet<void>(context, (_) => const StepsSheet()),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
-              child: Row(
-                children: [
-                  _Ring(value: done / items.length, failed: failed > 0),
-                  const SizedBox(width: MuSpace.x2),
-                  Text('Steps', style: MuText.label),
-                  const SizedBox(width: MuSpace.x2),
-                  Text('$done/${items.length}', style: MuText.tabular.copyWith(color: MuColors.ink1)),
-                  const SizedBox(width: MuSpace.x2),
-                  Expanded(
-                    child: Text.rich(
-                      TextSpan(children: [
-                        if (failed > 0)
-                          TextSpan(text: '$failed failed  ', style: TextStyle(color: MuColors.danger, fontWeight: FontWeight.w500)),
-                        TextSpan(text: current?.title ?? ''),
-                      ]),
-                      style: MuText.caption.copyWith(color: MuColors.ink2),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  Icon(Icons.expand_less_rounded, size: 20, color: MuColors.ink3),
-                ],
+    final (done, failed) = _counts(items);
+    final current = items.where((i) => i.status == ChecklistStatus.inProgress).firstOrNull ??
+        items.where((i) => i.status == ChecklistStatus.pending).firstOrNull;
+    return Pressable(
+      radius: 0,
+      semanticLabel: 'Steps, $done of ${items.length} done${failed > 0 ? ', $failed failed' : ''}. Show all',
+      onTap: () => showMuSheet<void>(context, (_) => const StepsSheet()),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
+        child: Row(
+          children: [
+            _Ring(value: done / items.length, failed: failed > 0),
+            const SizedBox(width: MuSpace.x2),
+            Text('$done/${items.length}', style: MuText.label.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+            const SizedBox(width: MuSpace.x2),
+            Expanded(
+              child: Text.rich(
+                TextSpan(children: [
+                  if (failed > 0) TextSpan(text: '$failed failed  ', style: TextStyle(color: MuColors.danger, fontWeight: FontWeight.w500)),
+                  TextSpan(text: current?.title ?? (failed > 0 ? '' : 'All steps done')),
+                ]),
+                style: MuText.bodySmall,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
-          ),
-        );
-      },
+          ],
+        ),
+      ),
     );
   }
 }
@@ -79,8 +64,8 @@ class _Ring extends StatelessWidget {
           duration: MuMotion.d(context, MuMotion.slow),
           curve: MuMotion.out,
           builder: (_, v, __) => SizedBox(
-            width: 14,
-            height: 14,
+            width: 16,
+            height: 16,
             child: CircularProgressIndicator(
               value: v,
               strokeWidth: 2.5,
@@ -143,7 +128,7 @@ class _StepRow extends StatelessWidget {
               padding: const EdgeInsets.only(top: 1),
               child: AnimatedSwitcher(
                 duration: MuMotion.d(context, MuMotion.base),
-                child: Icon(icon, key: ValueKey(item.status), size: 18, color: color),
+                child: Icon(icon, key: ValueKey(item.status), size: MuIcon.md, color: color),
               ),
             ),
             const SizedBox(width: MuSpace.x3),
@@ -151,7 +136,10 @@ class _StepRow extends StatelessWidget {
               child: Text(
                 item.title,
                 style: MuText.body.copyWith(
-                  color: item.status == ChecklistStatus.pending ? MuColors.ink3 : MuColors.ink1,
+                  color: switch (item.status) {
+                    ChecklistStatus.pending || ChecklistStatus.done => MuColors.ink3,
+                    _ => MuColors.ink1,
+                  },
                   decoration: item.status == ChecklistStatus.done ? TextDecoration.lineThrough : null,
                   decorationColor: MuColors.ink3,
                 ),

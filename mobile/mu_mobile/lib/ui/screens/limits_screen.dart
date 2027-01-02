@@ -32,19 +32,33 @@ class LimitsScreen extends StatelessWidget {
                 listenable: store.quotas,
                 builder: (context, _) {
                   final q = store.quotas.value;
+                  final all = [
+                    ('Claude', 'claude', q.claude),
+                    ('Codex', 'openai', q.codex),
+                    ('Gemini', 'gemini', q.gemini),
+                    if (q.grok != null) ('Grok', 'grok', q.grok),
+                  ];
+                  final metered = [for (final p in all) if (p.$3 case final u? when u.fiveHour != null || u.weekly != null || u.monthly != null) p];
+                  final silent = [for (final p in all) if (!metered.contains(p)) p];
                   return ListView(
                     padding: EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, MuSpace.x6 + MediaQuery.viewPaddingOf(context).bottom),
                     children: [
                       if (q.pace.isNotEmpty) const PaceStrip(),
-                      _ProviderCard(name: 'Claude', provider: 'claude', quota: q.claude),
-                      const SizedBox(height: MuSpace.x3),
-                      _ProviderCard(name: 'Codex', provider: 'openai', quota: q.codex),
-                      const SizedBox(height: MuSpace.x3),
-                      _ProviderCard(name: 'Gemini', provider: 'gemini', quota: q.gemini, noMeterNote: true),
-                      if (q.grok != null) ...[
-                        const SizedBox(height: MuSpace.x3),
-                        _ProviderCard(name: 'Grok', provider: 'grok', quota: q.grok),
-                      ],
+                      for (final (name, provider, quota) in metered) _ProviderCard(name: name, provider: provider, q: quota!),
+                      if (silent.isNotEmpty)
+                        MuGroup(
+                          inset: MuSpace.x4 + MuIcon.md + MuSpace.x3,
+                          children: [
+                            for (final (name, provider, quota) in silent)
+                              MuRow(
+                                leading: ProviderMark(provider: provider, size: MuIcon.md),
+                                title: name,
+                                // Google reports limits only for some plans: nothing is missing then.
+                                subtitle: provider == 'gemini' || quota != null ? 'No usage meter for this plan' : 'No usage yet. Sign in on the desktop.',
+                                trailing: quota == null || quota.plan.isEmpty ? null : MuChip(label: quota.plan),
+                              ),
+                          ],
+                        ),
                     ],
                   );
                 },
@@ -64,7 +78,7 @@ class LimitsScreen extends StatelessWidget {
 /// Horizontal usage bar (static fill): neutral, amber from 65 %, red-orange with a warning icon from 85 %
 /// (the same thresholds as the chat context chip, see [usageLevel]). Pink is not used: it means "live".
 class UsageBar extends StatelessWidget {
-  const UsageBar({super.key, required this.pct, this.height = 5, this.label});
+  const UsageBar({super.key, required this.pct, this.height = 6, this.label});
   final double pct;
   final double height;
   final String? label;
@@ -96,7 +110,7 @@ class UsageBar extends StatelessWidget {
                 children: [
                   Expanded(child: bar),
                   const SizedBox(width: MuSpace.x2),
-                  Icon(Icons.warning_amber_rounded, size: 16, color: MuColors.danger),
+                  Icon(Icons.warning_amber_rounded, size: MuIcon.sm, color: MuColors.danger),
                 ],
               )
             : bar,
@@ -110,48 +124,29 @@ class UsageBar extends StatelessWidget {
 // ---------------------------------------------------------------------------
 
 class _ProviderCard extends StatelessWidget {
-  const _ProviderCard({required this.name, required this.provider, required this.quota, this.noMeterNote = false});
+  const _ProviderCard({required this.name, required this.provider, required this.q});
   final String name, provider;
-  final ProviderQuota? quota;
-
-  /// Gemini: a null quota means "no meter", not "no data yet".
-  final bool noMeterNote;
+  final ProviderQuota q;
 
   @override
-  Widget build(BuildContext context) {
-    final q = quota;
-    return MuCard(
-      header: Row(
-        children: [
-          ProviderMark(provider: provider, size: 16),
-          const SizedBox(width: MuSpace.x2),
-          Expanded(child: Text(name, style: MuText.headline)),
-          if (q != null && q.plan.isNotEmpty) MuChip(label: q.plan),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (q == null)
-            Text(
-              noMeterNote
-                  ? 'No usage meter for this plan. Google reports limits only for some plans.'
-                  : 'No usage data yet. Sign in to $name on the desktop to see your limits.',
-              style: MuText.bodySmall,
-            )
-          else if (q.fiveHour == null && q.weekly == null && q.monthly == null)
-            Text('The desktop reported no usage windows.', style: MuText.bodySmall)
-          else ...[
-            if (q.fiveHour != null) _Window(label: '5-hour', who: name, w: q.fiveHour!),
-            if (q.fiveHour != null && q.weekly != null) const SizedBox(height: MuSpace.x3),
-            if (q.weekly != null) _Window(label: 'Weekly', who: name, w: q.weekly!),
-            if (q.monthly != null && (q.weekly != null || q.fiveHour != null)) const SizedBox(height: MuSpace.x3),
-            if (q.monthly != null) _Window(label: 'Monthly', who: name, w: q.monthly!),
+  Widget build(BuildContext context) => MuCard(
+        margin: const EdgeInsets.only(bottom: MuSpace.x3),
+        header: Row(
+          children: [
+            ProviderMark(provider: provider, size: MuIcon.md),
+            const SizedBox(width: MuSpace.x3),
+            Expanded(child: Text(name, style: MuText.headline)),
+            if (q.plan.isNotEmpty) MuChip(label: q.plan),
           ],
-        ],
-      ),
-    );
-  }
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final (label, w) in [('5-hour', q.fiveHour), ('Weekly', q.weekly), ('Monthly', q.monthly)])
+              if (w != null) _Window(label: label, who: name, w: w),
+          ],
+        ),
+      );
 }
 
 class _Window extends StatelessWidget {
@@ -163,26 +158,34 @@ class _Window extends StatelessWidget {
   Widget build(BuildContext context) {
     final pct = w.usedPct.isNaN ? 0.0 : w.usedPct.clamp(0, 100).toDouble();
     final reset = w.reset.trim();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Wrap(
-          alignment: WrapAlignment.spaceBetween,
-          spacing: MuSpace.x2,
-          children: [
-            Text(label, style: MuText.label),
-            Text('${pct.toStringAsFixed(0)}% used', style: MuText.tabular.copyWith(color: MuColors.ink1, fontSize: 13)),
-          ],
-        ),
-        const SizedBox(height: 6),
-        UsageBar(pct: pct, label: '$who $label window'),
-        if (reset.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            // "1h 2m" reads as a countdown; anything else ("tomorrow 09:00", "in 3d") is shown as given.
-            child: Text(RegExp(r'^\d').hasMatch(reset) ? 'Resets in $reset' : 'Resets $reset', style: MuText.caption),
+    // "1h 2m" reads as a countdown; anything else ("tomorrow 09:00", "in 3d") is shown as given.
+    final resets = reset.isEmpty
+        ? const SizedBox.shrink()
+        : Text(RegExp(r'^\d').hasMatch(reset) ? 'Resets in $reset' : 'Resets $reset', style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final large = MediaQuery.textScalerOf(context).scale(12) > 12 * 1.35;
+    return Padding(
+      padding: const EdgeInsets.only(top: MuSpace.x3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              if (large)
+                Expanded(child: Text(label, style: MuText.label))
+              else ...[
+                Text(label, style: MuText.label),
+                const SizedBox(width: MuSpace.x2),
+                Expanded(child: resets),
+              ],
+              const SizedBox(width: MuSpace.x2),
+              Text('${pct.toStringAsFixed(0)}% used', style: MuText.label.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+            ],
           ),
-      ],
+          if (large) resets,
+          const SizedBox(height: MuSpace.x2),
+          UsageBar(pct: pct, label: '$who $label window'),
+        ],
+      ),
     );
   }
 }

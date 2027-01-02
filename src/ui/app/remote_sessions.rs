@@ -871,12 +871,13 @@ impl MuApp {
         let desktop_id = self.active_session().id.clone();
         let (old_idx, old_len) = (self.active_session_idx, self.sessions.len());
         let branch = if dir.trim().is_empty() { "no folder" } else { "…" };
-        let sess = Session::new_blank(
+        let mut sess = Session::new_blank(
             dir.clone(),
             branch.into(),
             self.default_new_session_nodes(),
             old_len + 1,
         );
+        Self::begin_with_mu_agent(&self.config.orchestration, &mut sess);
         let sid = sess.id.clone();
         self.sessions.insert(0, sess);
         if old_len == 0 {

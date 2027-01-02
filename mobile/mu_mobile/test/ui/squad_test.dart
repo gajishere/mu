@@ -77,7 +77,7 @@ void main() {
     await pumpApp(t, rig);
     await rig.connect(t, fixture('snapshot_idle'));
     await openTab(t, 'Workers');
-    expect(find.text('No workers yet.'), findsOneWidget);
+    expect(find.text('No workers yet'), findsOneWidget);
     expectNoException(t);
     await rig.shutdown(t);
   });
@@ -153,6 +153,8 @@ void main() {
     await openTab(t, 'Coder #1');
     final btn = find.text('View output').last;
     await t.scrollUntilVisible(btn, 200, scrollable: find.descendant(of: find.byType(SquadScreen), matching: find.byType(Scrollable)).first);
+    await t.ensureVisible(btn);
+    await settle(t);
     await t.tap(btn);
     await settle(t);
     expect(rig.fake.sentOf('worker_output').single.params['worker_id'], 'w1');
@@ -176,6 +178,8 @@ void main() {
     await openTab(t, 'Coder #1');
     final btn = find.text('View output').last;
     await t.scrollUntilVisible(btn, 200, scrollable: find.descendant(of: find.byType(SquadScreen), matching: find.byType(Scrollable)).first);
+    await t.ensureVisible(btn);
+    await settle(t);
     await t.tap(btn);
     await settle(t);
     expect(find.textContaining('cannot send the full output'), findsOneWidget);

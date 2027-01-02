@@ -1184,6 +1184,10 @@ struct NodeWire<'a> {
     effort: &'static str,
     sandbox: &'static str,
     trigger: &'static str,
+    provider: &'static str,
+    /// The lead's real model while mu Agent stands in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lead_model: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -1475,12 +1479,18 @@ pub(super) fn serialize_remote_state_snapshot_json_ctx(
         nodes: active
             .nodes
             .iter()
-            .map(|n| NodeWire {
-                role: &n.role,
-                model: &n.model.display_name,
-                effort: n.effort.label(),
-                sandbox: n.sandbox.label(),
-                trigger: n.trigger.label(),
+            .enumerate()
+            .map(|(i, n)| {
+                let mu = i == 0 && active.mu_agent;
+                NodeWire {
+                    role: &n.role,
+                    model: if mu { crate::mu_agent::NAME } else { &n.model.display_name },
+                    effort: n.effort.label(),
+                    sandbox: n.sandbox.label(),
+                    trigger: n.trigger.label(),
+                    provider: if mu { "mu" } else { n.model.provider.cli_label() },
+                    lead_model: mu.then_some(n.model.display_name.as_str()),
+                }
             })
             .collect(),
         queued: ctx.queued,
@@ -2217,6 +2227,7 @@ mod tests {
                     "effort": n.effort.label(),
                     "sandbox": n.sandbox.label(),
                     "trigger": n.trigger.label(),
+                    "provider": n.model.provider.cli_label(),
                 })).collect::<Vec<_>>(),
             },
             "quotas": {

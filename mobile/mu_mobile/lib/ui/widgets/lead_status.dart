@@ -80,7 +80,7 @@ class _SessionStatusLineState extends State<SessionStatusLine> {
           );
         }
         if (store.approval.value != null || store.question.value != null) {
-          return _line('Needs you', color: MuColors.signal, dot: StatusDot(color: MuColors.signal));
+          return _line('Needs you', color: MuColors.attention, dot: StatusDot(color: MuColors.attention));
         }
         if (h.running) {
           return LiveClock(

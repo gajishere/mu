@@ -21,11 +21,11 @@ class WorkersStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final running = items.where((d) => d.streaming).length;
     final shown = items.take(_maxLines).toList();
-    final title = running > 0 ? 'Workers · $running running' : 'Workers · ${items.length} done';
+    final title = running > 0 ? 'Workers  ·  $running running' : 'Workers  ·  ${items.length} done';
     return Padding(
       padding: const EdgeInsets.only(bottom: MuSpace.x4),
       child: Pressable(
-        radius: MuRadius.md,
+        radius: MuRadius.lg,
         minSize: const Size(48, 56),
         semanticLabel: '$title. Open the Workers tab.',
         onTap: () {
@@ -33,11 +33,10 @@ class WorkersStrip extends StatelessWidget {
           if (s != null) s.tab.value = ShellScope.squad;
         },
         child: MuCard(
-          padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
           header: Row(
             children: [
               Expanded(child: Text(title, style: MuText.label, maxLines: 1, overflow: TextOverflow.ellipsis)),
-              Icon(Icons.chevron_right_rounded, size: 18, color: MuColors.ink3),
+              Icon(Icons.chevron_right_rounded, size: MuIcon.md, color: MuColors.ink3),
             ],
           ),
           child: Column(
@@ -68,13 +67,13 @@ class _Line extends StatelessWidget {
         ? last
         : (d.lastTool != null ? '${d.lastTool!.verb} ${d.lastTool!.target}'.trim() : (d.streaming ? 'Starting…' : 'No output'));
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+      padding: const EdgeInsets.symmetric(vertical: MuSpace.x1),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: ProviderMark(provider: d.provider, model: d.model, size: 14),
+            padding: const EdgeInsets.only(top: 1),
+            child: ProviderMark(provider: d.provider, model: d.model, size: MuIcon.sm),
           ),
           const SizedBox(width: MuSpace.x2),
           Expanded(
@@ -94,10 +93,10 @@ class _Line extends StatelessWidget {
           ),
           const SizedBox(width: MuSpace.x2),
           Padding(
-            padding: const EdgeInsets.only(top: 5),
+            padding: const EdgeInsets.only(top: 1),
             child: d.streaming
-                ? PulseDot(color: MuColors.signal, size: 7)
-                : Icon(d.hasError ? Icons.error_outline_rounded : Icons.check_rounded, size: 14, color: d.hasError ? MuColors.danger : MuColors.ok),
+                ? SizedBox.square(dimension: 16, child: Center(child: PulseDot(color: MuColors.signal)))
+                : Icon(d.hasError ? Icons.error_outline_rounded : Icons.check_rounded, size: MuIcon.sm, color: d.hasError ? MuColors.danger : MuColors.ok),
           ),
         ],
       ),

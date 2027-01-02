@@ -120,7 +120,7 @@ void main() {
     await rig.shutdown(t);
   });
 
-  testWidgets('settings: forget sits below About, with its consequence; no capability dump', (t) async {
+  testWidgets('settings: forget says what it costs; no capability dump', (t) async {
     final rig = Rig();
     await pumpApp(t, rig, textScale: 2.0);
     await rig.connect(t, fixture('snapshot_running'), open: false);
@@ -128,8 +128,12 @@ void main() {
     await settle(t);
     final forget = find.text('Forget this desktop');
     await t.scrollUntilVisible(forget, 300, scrollable: find.byType(Scrollable).last);
-    await t.scrollUntilVisible(find.text("You'll need to scan a new QR code."), 100, scrollable: find.byType(Scrollable).last);
     expect(find.text('Features'), findsNothing);
+    await t.ensureVisible(forget);
+    await settle(t);
+    await t.tap(forget);
+    await settle(t);
+    expect(find.textContaining('scan a new QR code'), findsOneWidget);
     expectNoException(t);
     await rig.shutdown(t);
   });

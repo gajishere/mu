@@ -1,4 +1,5 @@
 import '../../protocol/protocol.dart';
+import '../../state/session_store.dart';
 import '../core_scope.dart';
 import '../errors.dart';
 import '../material.dart';
@@ -8,53 +9,48 @@ import 'common.dart';
 import 'pressable.dart';
 import 'session_actions.dart';
 
-/// "2 messages waiting" above the composer: what goes out when the run ends. Tap to edit or remove them. An older
-/// desktop only tells how many there are.
-class QueueStrip extends StatelessWidget {
-  const QueueStrip({super.key});
+/// How many messages go out when the run ends. An older desktop only tells how many there are.
+int waitingMessages(SessionStore store) => store.held.value.isEmpty ? store.header.value.queued : store.held.value.length;
+
+/// "2 messages waiting" above the composer, or just a clock and the number when it is not [wide]. Tap to edit or
+/// remove them.
+class QueueLine extends StatelessWidget {
+  const QueueLine(this.n, {super.key, required this.wide});
+  final int n;
+  final bool wide;
 
   @override
   Widget build(BuildContext context) {
-    final store = CoreScope.of(context).store;
-    return ListenableBuilder(
-      listenable: Listenable.merge([store.held, store.header]),
-      builder: (context, _) {
-        final held = store.held.value;
-        final n = held.isEmpty ? store.header.value.queued : held.length;
-        if (n == 0) return const SizedBox.shrink();
-        final text = n == 1 ? '1 message waiting' : '$n messages waiting';
-        return Container(
-          margin: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, 0),
-          decoration: muSurface(MuLevel.raised),
-          clipBehavior: Clip.antiAlias,
-          child: Pressable(
-            radius: 0,
-            dimDisabled: false,
-            semanticLabel: held.isEmpty ? text : '$text. Edit or remove',
-            onTap: held.isEmpty ? null : () => _openQueue(context),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
-              child: Row(
-                children: [
-                  Icon(Icons.schedule_rounded, size: 18, color: MuColors.warn),
-                  const SizedBox(width: MuSpace.x2),
-                  Expanded(
-                    child: Text.rich(
-                      TextSpan(children: [
-                        TextSpan(text: text, style: MuText.label),
-                        if (held.isNotEmpty) TextSpan(text: '   ${held.first.text}', style: MuText.caption),
-                      ]),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (held.isNotEmpty) Icon(Icons.chevron_right_rounded, size: 20, color: MuColors.ink3),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+    final held = CoreScope.of(context).store.held.value;
+    final text = n == 1 ? '1 message waiting' : '$n messages waiting';
+    return Pressable(
+      radius: 0,
+      dimDisabled: false,
+      semanticLabel: held.isEmpty ? text : '$text. Edit or remove',
+      onTap: held.isEmpty ? null : () => _openQueue(context),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
+        child: Row(
+          mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
+          children: [
+            Icon(Icons.schedule_rounded, size: MuIcon.sm, color: MuColors.warn),
+            const SizedBox(width: MuSpace.x2),
+            if (wide)
+              Expanded(
+                child: Text.rich(
+                  TextSpan(children: [
+                    TextSpan(text: text, style: MuText.label),
+                    if (held.isNotEmpty) TextSpan(text: '  ${held.first.text}', style: MuText.bodySmall),
+                  ]),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              )
+            else
+              Text('$n', style: MuText.label),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -89,7 +85,7 @@ class _QueueSheet extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4),
                 child: Text(
-                  items.isEmpty ? 'Nothing is waiting any more.' : 'They are sent in this order when the run ends.',
+                  items.isEmpty ? 'Nothing is waiting any more.' : 'Sent in this order when the run ends.',
                   style: MuText.bodySmall,
                 ),
               ),

@@ -74,7 +74,7 @@ class ConnectionBanner extends StatelessWidget {
             'too-large',
             _Strip(
               tone: _Tone.warn,
-              leading: Icon(Icons.warning_amber_rounded, size: 20, color: MuColors.warn),
+              leading: Icon(Icons.warning_amber_rounded, size: MuIcon.md, color: MuColors.warn),
               title: 'Some data is missing',
               detail: connectionErrorText(conn.lastErrorKind, conn.lastError, host, code: conn.lastErrorCode),
               compact: compact,
@@ -128,7 +128,7 @@ class ConnectionBanner extends StatelessWidget {
           'offline',
           _Strip(
             tone: _Tone.warn,
-            leading: Icon(Icons.cloud_off_rounded, size: 20, color: MuColors.warn),
+            leading: Icon(Icons.cloud_off_rounded, size: MuIcon.md, color: MuColors.warn),
             title: 'Offline',
             detail: conn.lastError != null && conn.lastError!.isNotEmpty
                 ? connectionErrorText(conn.lastErrorKind, conn.lastError, host, code: conn.lastErrorCode)
@@ -145,7 +145,7 @@ class ConnectionBanner extends StatelessWidget {
           'repair',
           _Strip(
             tone: _Tone.danger,
-            leading: Icon(Icons.link_off_rounded, size: 20, color: MuColors.danger),
+            leading: Icon(Icons.link_off_rounded, size: MuIcon.md, color: MuColors.danger),
             title: badCode ? 'Pairing code not valid' : 'Pairing was removed',
             detail: badCode
                 ? connectionErrorText('', null, host, code: conn.lastErrorCode)

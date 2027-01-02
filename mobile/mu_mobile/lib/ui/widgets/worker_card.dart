@@ -27,7 +27,7 @@ String workerStatusWord(String status) => switch (status) {
       _ => 'Done',
     };
 
-/// Status pill (queued / running / done / failed / stopped).
+/// Status at the end of a card's first line: a sign and a word, in the state's colour.
 class WorkerStatusChip extends StatelessWidget {
   const WorkerStatusChip(this.status, {super.key});
   final String status;
@@ -35,24 +35,57 @@ class WorkerStatusChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = workerStatusColor(status);
-    return MuChip(
-      label: workerStatusWord(status),
-      color: c,
-      fill: c.withValues(alpha: 0.13),
-      leading: status == 'running'
-          ? PulseDot(color: c, size: 7)
-          : Icon(
-              switch (status) {
-                'failed' => Icons.error_outline_rounded,
-                'queued' => Icons.schedule_rounded,
-                'stopped' => Icons.stop_rounded,
-                _ => Icons.check_rounded,
-              },
-              size: 14,
-              color: c,
-            ),
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox.square(
+          dimension: 16,
+          child: Center(
+            child: status == 'running'
+                ? PulseDot(color: c)
+                : Icon(
+                    switch (status) {
+                      'failed' => Icons.error_outline_rounded,
+                      'queued' => Icons.schedule_rounded,
+                      'stopped' => Icons.stop_rounded,
+                      _ => Icons.check_rounded,
+                    },
+                    size: MuIcon.sm,
+                    color: c,
+                  ),
+          ),
+        ),
+        const SizedBox(width: MuSpace.x1),
+        Text(workerStatusWord(status), style: MuText.label.copyWith(color: c)),
+      ],
     );
   }
+}
+
+/// "Coder #1", the number quiet: it only tells two of a kind apart.
+class _Name extends StatelessWidget {
+  const _Name(this.role, this.number);
+  final String role;
+  final int number;
+
+  @override
+  Widget build(BuildContext context) => Text.rich(
+        TextSpan(children: [
+          TextSpan(text: role.isEmpty ? 'Worker' : role),
+          if (number > 0) TextSpan(text: ' #$number', style: TextStyle(color: MuColors.ink3, fontWeight: FontWeight.w400)),
+        ]),
+        style: MuText.headline,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      );
+}
+
+/// The task without the role's name in front: the card's first line has it already.
+String taskText(String task, String role) {
+  final t = task.trim(), r = role.toLowerCase();
+  if (r.isEmpty || !t.toLowerCase().startsWith('$r:')) return t;
+  final rest = t.substring(r.length + 1).trim();
+  return rest.isEmpty ? t : rest[0].toUpperCase() + rest.substring(1);
 }
 
 /// The failure of a worker, shown directly under its header.
@@ -63,28 +96,13 @@ class _ErrorBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: MuSpace.x2),
-      padding: const EdgeInsets.all(MuSpace.x2),
-      decoration: BoxDecoration(
-        color: MuColors.dangerSoft,
-        borderRadius: MuRadius.rSm,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.error_outline_rounded, size: 16, color: MuColors.danger),
-          const SizedBox(width: MuSpace.x2),
-          Expanded(
-            child: Text(
-              text,
-              style: MuText.bodySmall.copyWith(color: MuColors.danger),
-              maxLines: expanded ? null : 2,
-              overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-            ),
-          ),
-        ],
+    return Padding(
+      padding: const EdgeInsets.only(top: MuSpace.x2),
+      child: Text(
+        text,
+        style: MuText.bodySmall.copyWith(color: MuColors.danger),
+        maxLines: expanded ? null : 2,
+        overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
       ),
     );
   }
@@ -156,7 +174,7 @@ class _WorkerCardState extends State<WorkerCard> {
   /// What the single activity line says right now (also used by the accessibility label and the de-duplication).
   String _lineText(Worker w, WorkerActivity? act, String status) {
     final clock = widget.clock;
-    if (status == 'queued') return 'Queued';
+    if (status == 'queued') return '';
     if (status == 'running' && act != null && clock != null) {
       final l = workerLine(act, clock());
       return '${l.label}${l.target == null ? '' : ' ${l.target}'}';
@@ -191,7 +209,7 @@ class _WorkerCardState extends State<WorkerCard> {
     return Semantics(
       container: true,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x1, MuSpace.x3, MuSpace.x2),
+        padding: const EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x1, MuSpace.x4, MuSpace.x1),
         decoration: muSurface(MuLevel.raised),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -216,47 +234,40 @@ class _WorkerCardState extends State<WorkerCard> {
                   children: [
                     Row(
                       children: [
-                        ProviderMark(provider: w.provider, model: w.model, size: 20),
+                        ProviderMark(provider: w.provider, model: w.model, size: MuIcon.md),
                         const SizedBox(width: MuSpace.x2),
-                        Expanded(child: Text(title, style: MuText.headline, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        Expanded(child: _Name(w.role, widget.number)),
                         const SizedBox(width: MuSpace.x2),
                         WorkerStatusChip(status),
                       ],
                     ),
-                    if (error.isNotEmpty) _ErrorBlock(error, expanded: expanded),
-                    if (meta.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(meta, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      ),
                     if (w.task.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(top: MuSpace.x2),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: Text(
-                                w.task,
-                                style: MuText.bodySmall.copyWith(color: MuColors.ink1),
-                                maxLines: expanded ? null : 1,
-                                overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.only(left: MuSpace.x2, top: 1),
-                              child: AnimatedRotation(
-                                turns: expanded ? 0.5 : 0,
-                                duration: MuMotion.d(context, MuMotion.base),
-                                curve: MuMotion.out,
-                                child: Icon(Icons.expand_more_rounded, size: 18, color: MuColors.ink3),
-                              ),
-                            ),
-                          ],
+                        child: Text(
+                          taskText(w.task, w.role),
+                          style: MuText.body.copyWith(height: 1.35),
+                          maxLines: expanded ? null : 2,
+                          overflow: expanded ? TextOverflow.visible : TextOverflow.ellipsis,
                         ),
                       ),
+                    if (error.isNotEmpty) _ErrorBlock(error, expanded: expanded),
                     if (lineText.isNotEmpty || (status == 'running' && act != null && widget.clock != null))
                       Padding(padding: const EdgeInsets.only(top: MuSpace.x2), child: _activityLine(w, act, status)),
+                    Padding(
+                      padding: const EdgeInsets.only(top: MuSpace.x2),
+                      child: Row(
+                        children: [
+                          Expanded(child: Text(meta, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                          AnimatedRotation(
+                            turns: expanded ? 0.5 : 0,
+                            duration: MuMotion.d(context, MuMotion.base),
+                            curve: MuMotion.out,
+                            child: Icon(Icons.expand_more_rounded, size: MuIcon.md, color: MuColors.ink3),
+                          ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -273,8 +284,10 @@ class _WorkerCardState extends State<WorkerCard> {
                         if (details != null) Padding(padding: const EdgeInsets.only(top: MuSpace.x1), child: details),
                         if (canView || canStop)
                           Padding(
-                            padding: const EdgeInsets.only(top: MuSpace.x1),
+                            padding: const EdgeInsets.only(top: MuSpace.x2, bottom: MuSpace.x3),
                             child: Wrap(
+                              spacing: MuSpace.x2,
+                              runSpacing: MuSpace.x2,
                               alignment: WrapAlignment.spaceBetween,
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
@@ -282,7 +295,7 @@ class _WorkerCardState extends State<WorkerCard> {
                                   MuButton(
                                     label: 'View output',
                                     icon: Icons.article_outlined,
-                                    kind: MuButtonKind.ghost,
+                                    kind: MuButtonKind.secondary,
                                     semanticLabel: 'View output, $title',
                                     onPressed:
                                         widget.onViewOutput ?? () => _openOutput(context, w.id, title, b?.bodyTail ?? w.preview),
@@ -313,15 +326,6 @@ class _WorkerCardState extends State<WorkerCard> {
   /// The one live line: what the worker is doing now (running), "Queued", or its last words.
   Widget _activityLine(Worker w, WorkerActivity? act, String status) {
     final clock = widget.clock;
-    if (status == 'queued') {
-      return Row(
-        children: [
-          Icon(Icons.schedule_rounded, size: 14, color: MuColors.warn),
-          const SizedBox(width: MuSpace.x2),
-          Text('Queued', style: MuText.label.copyWith(color: MuColors.warn)),
-        ],
-      );
-    }
     if (status == 'running' && act != null && clock != null) {
       return LiveClock(
         active: !widget.paused,
@@ -332,25 +336,18 @@ class _WorkerCardState extends State<WorkerCard> {
           final color = approval ? MuColors.warn : MuColors.ink1;
           return Row(
             children: [
-              SizedBox(
-                width: 14,
-                child: approval
-                    ? Icon(Icons.hourglass_top_rounded, size: 14, color: MuColors.warn)
-                    : widget.paused
-                        ? StatusDot(color: MuColors.ink3, size: 7)
-                        : PulseDot(color: MuColors.signal, size: 7),
-              ),
-              const SizedBox(width: MuSpace.x2),
+              // The pulsing dot is in the first line already.
+              if (approval) ...[Icon(Icons.hourglass_top_rounded, size: MuIcon.sm, color: MuColors.warn), const SizedBox(width: MuSpace.x2)],
               Expanded(
                 child: Text.rich(
                   TextSpan(
                     children: [
                       TextSpan(text: line.label, style: MuText.label.copyWith(color: color)),
-                      if (line.target != null) TextSpan(text: ': ', style: MuText.label.copyWith(color: MuColors.ink3)),
+                      if (line.target != null) const TextSpan(text: '  '),
                       if (line.target != null)
-                        TextSpan(text: line.target, style: MuText.mono.copyWith(fontSize: 12.5, color: MuColors.ink2)),
+                        TextSpan(text: line.target, style: MuText.monoSmall),
                       if (line.elapsedMs != null)
-                        TextSpan(text: '  ·  ${fmtClock(line.elapsedMs!)}', style: MuText.tabular.copyWith(fontSize: 12.5)),
+                        TextSpan(text: '  ·  ${fmtClock(line.elapsedMs!)}', style: MuText.tabular),
                     ],
                   ),
                   maxLines: 1,
@@ -370,9 +367,9 @@ class _WorkerCardState extends State<WorkerCard> {
   /// The expanded part: counters, Recent, Slowest, "What it's saying" (null when there is nothing to show).
   Widget? _details(BuildContext context, Worker w, WorkerActivity? act, DelegatedTurn? b, String status, bool live,
       String title, String lineText) {
-    final counters = _counters(w, act, status, live);
-    final saying = b == null ? null : SayingSection(bubble: b, dedupAgainst: lineText);
-    final hasSaying = b != null && SayingSection.hasContent(b, dedupAgainst: lineText);
+    final counters = _counters(w, act, b, status, live);
+    final saying = b == null ? null : SayingSection(bubble: b, dedupAgainst: lineText, counted: true);
+    final hasSaying = b != null && SayingSection.hasContent(b, dedupAgainst: lineText, counted: true);
     if (counters == null && (act == null || (act.recent.isEmpty && act.slowest.isEmpty)) && !hasSaying) return null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -397,11 +394,11 @@ class _WorkerCardState extends State<WorkerCard> {
     );
   }
 
-  Widget? _counters(Worker w, WorkerActivity? act, String status, bool live) {
+  Widget? _counters(Worker w, WorkerActivity? act, DelegatedTurn? b, String status, bool live) {
     final clock = widget.clock;
     Widget build(int now, bool liveNow) {
       final elapsed = liveNow && act != null && act.startedMs > 0 ? now - act.startedMs : w.durationMs;
-      final counters = _withFiles(workerCounters(elapsedMs: elapsed, steps: act?.steps ?? 0, tokens: w.tokens), w);
+      final counters = _numbers(w, act, b, elapsed);
       final split = act == null ? '' : workerSplit(act, now, live: liveNow);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -418,16 +415,21 @@ class _WorkerCardState extends State<WorkerCard> {
         child: LiveClock(active: !widget.paused, builder: (_) => build(clock(), true)),
       );
     }
-    final counters = _withFiles(workerCounters(elapsedMs: w.durationMs, steps: act?.steps ?? 0, tokens: w.tokens), w);
+    final counters = _numbers(w, act, b, w.durationMs);
     final split = act == null ? '' : workerSplit(act, 0, live: false);
     if (counters.isEmpty && split.isEmpty) return null;
     return Padding(padding: const EdgeInsets.only(bottom: MuSpace.x1), child: build(0, false));
   }
 
-  static String _withFiles(String counters, Worker w) {
-    if (w.changedFiles <= 0) return counters;
-    final f = '${w.changedFiles} ${w.changedFiles == 1 ? 'file' : 'files'} changed';
-    return counters.isEmpty ? f : '$counters  ·  $f';
+  /// The bubble's own time and tool count stand in where the worker's time and steps are not known.
+  static String _numbers(Worker w, WorkerActivity? act, DelegatedTurn? b, int elapsedMs) {
+    final steps = act?.steps ?? 0;
+    return [
+      if (elapsedMs <= 0 && b != null && SayingSection._time(b).isNotEmpty) SayingSection._time(b),
+      workerCounters(elapsedMs: elapsedMs, steps: steps, tokens: w.tokens),
+      if (steps <= 0 && b != null && b.toolCount > 0) SayingSection._tools(b),
+      if (w.changedFiles > 0) '${w.changedFiles} ${w.changedFiles == 1 ? 'file' : 'files'} changed',
+    ].where((x) => x.isNotEmpty).join('  ·  ');
   }
 }
 
@@ -460,7 +462,7 @@ class _ActionList extends StatelessWidget {
                   turns: open ? 0.5 : 0,
                   duration: MuMotion.d(context, MuMotion.base),
                   curve: MuMotion.out,
-                  child: Icon(Icons.expand_more_rounded, size: 18, color: MuColors.ink3),
+                  child: Icon(Icons.expand_more_rounded, size: MuIcon.md, color: MuColors.ink3),
                 ),
               ],
             ),
@@ -476,16 +478,16 @@ class _ActionList extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(top: 1),
                     child: Icon(a.ok ? Icons.check_rounded : Icons.close_rounded,
-                        size: 15, color: a.ok ? MuColors.ok : MuColors.danger, semanticLabel: a.ok ? null : 'Failed'),
+                        size: MuIcon.sm, color: a.ok ? MuColors.ok : MuColors.danger, semanticLabel: a.ok ? null : 'Failed'),
                   ),
                   const SizedBox(width: MuSpace.x2),
                   Expanded(
                     child: Text.rich(
                       TextSpan(
                         children: [
-                          TextSpan(text: a.tool, style: MuText.mono.copyWith(fontSize: 12.5, color: MuColors.ink2)),
+                          TextSpan(text: a.tool, style: MuText.monoSmall),
                           if (a.arg.isNotEmpty)
-                            TextSpan(text: '  ${a.arg}', style: MuText.mono.copyWith(fontSize: 12.5, color: MuColors.ink3)),
+                            TextSpan(text: '  ${a.arg}', style: MuText.monoSmall.copyWith(color: MuColors.ink3)),
                         ],
                       ),
                       maxLines: 2,
@@ -506,9 +508,15 @@ class _ActionList extends StatelessWidget {
 /// Text that only repeats [dedupAgainst] (the card's live line) is left out, so the same sentence is never shown
 /// twice. The failure is shown by the card header, not here.
 class SayingSection extends StatelessWidget {
-  const SayingSection({super.key, required this.bubble, this.dedupAgainst = ''});
+  const SayingSection({super.key, required this.bubble, this.dedupAgainst = '', this.counted = false});
   final DelegatedTurn bubble;
   final String dedupAgainst;
+
+  /// The card's numbers line has the tool count and the time already.
+  final bool counted;
+
+  static String _tools(DelegatedTurn b) => '${b.toolCount} ${b.toolCount == 1 ? 'tool' : 'tools'}';
+  static String _time(DelegatedTurn b) => b.duration == 'live' ? '' : b.duration;
 
   /// Keeps the tail short enough to show whole (cut on a line boundary).
   static String clipTail(String s, {int max = 700}) {
@@ -525,7 +533,7 @@ class SayingSection extends StatelessWidget {
     return tail.isNotEmpty && !sameText(tail, dedup);
   }
 
-  static String _toolLine(DelegatedTurn b, String dedup) {
+  static String _toolLine(DelegatedTurn b, String dedup, bool counted) {
     final last = b.lastTool;
     final lastText = last == null ? '' : '${last.verb} ${last.target}'.trim();
     // "last: Edit src/x.rs" repeats a live line that already names that target.
@@ -533,21 +541,21 @@ class SayingSection extends StatelessWidget {
         (last!.target.isNotEmpty && dedup.toLowerCase().contains(last.target.toLowerCase())) ||
         sameText(lastText, dedup);
     return [
-      if (b.toolCount > 0) '${b.toolCount} ${b.toolCount == 1 ? 'tool' : 'tools'}',
+      if (!counted && b.toolCount > 0) _tools(b),
       if (!repeats) 'last: $lastText',
-      if (b.duration.isNotEmpty && b.duration != 'live') b.duration,
+      if (!counted && _time(b).isNotEmpty) _time(b),
     ].join('  ·  ');
   }
 
   /// Whether the section has anything to show beyond what the card already says.
-  static bool hasContent(DelegatedTurn b, {String dedupAgainst = ''}) =>
-      _showText(b, dedupAgainst) || b.thinking || _toolLine(b, dedupAgainst).isNotEmpty;
+  static bool hasContent(DelegatedTurn b, {String dedupAgainst = '', bool counted = false}) =>
+      _showText(b, dedupAgainst) || b.thinking || _toolLine(b, dedupAgainst, counted).isNotEmpty;
 
   @override
   Widget build(BuildContext context) {
     final b = bubble;
     final tail = _showText(b, dedupAgainst) ? clipTail(b.bodyTail) : '';
-    final toolLine = _toolLine(b, dedupAgainst);
+    final toolLine = _toolLine(b, dedupAgainst, counted);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -561,7 +569,7 @@ class SayingSection extends StatelessWidget {
                 ? Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.psychology_alt_outlined, size: 14, color: MuColors.ink3),
+                      Icon(Icons.psychology_alt_outlined, size: MuIcon.sm, color: MuColors.ink3),
                       const SizedBox(width: 4),
                       Text('Thinking…', style: MuText.caption),
                     ],
@@ -608,7 +616,7 @@ class BubbleCard extends StatelessWidget {
     return Semantics(
       container: true,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x1, MuSpace.x3, MuSpace.x2),
+        padding: const EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x1, MuSpace.x4, MuSpace.x1),
         decoration: muSurface(MuLevel.raised),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -631,9 +639,9 @@ class BubbleCard extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        ProviderMark(provider: b.provider, model: b.model, size: 20),
+                        ProviderMark(provider: b.provider, model: b.model, size: MuIcon.md),
                         const SizedBox(width: MuSpace.x2),
-                        Expanded(child: Text(title, style: MuText.headline, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        Expanded(child: _Name(b.role, number)),
                         WorkerStatusChip(status),
                       ],
                     ),
@@ -652,13 +660,13 @@ class BubbleCard extends StatelessWidget {
             if (expanded && SayingSection.hasContent(b, dedupAgainst: line)) SayingSection(bubble: b, dedupAgainst: line),
             if (expanded)
               Padding(
-              padding: const EdgeInsets.only(top: MuSpace.x1),
+              padding: const EdgeInsets.only(top: MuSpace.x2, bottom: MuSpace.x3),
               child: Row(
                 children: [
                   MuButton(
                     label: 'View output',
                     icon: Icons.article_outlined,
-                    kind: MuButtonKind.ghost,
+                    kind: MuButtonKind.secondary,
                     semanticLabel: 'View output, $title',
                     onPressed: onViewOutput ?? () => WorkerOutputScreen.open(context, id: b.id, title: title, fallback: b.bodyTail),
                   ),

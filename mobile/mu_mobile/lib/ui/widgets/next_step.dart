@@ -41,7 +41,7 @@ class _NextStepState extends State<NextStep> {
         if (kind.isEmpty) return const SizedBox.shrink();
         final sid = store.sessionId;
         return Padding(
-          padding: const EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x2, MuSpace.x4, MuSpace.x2),
+          padding: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, MuSpace.x1),
           child: MuButton(
             label: label,
             icon: icon,

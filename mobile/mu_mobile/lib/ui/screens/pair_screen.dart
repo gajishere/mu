@@ -77,15 +77,15 @@ class _PairScreenState extends State<PairScreen> {
         final hostCap = conn.host.isEmpty ? 'Your desktop' : conn.host;
         final busy = s == ConnState.connecting;
         final (title, body) = switch (s) {
-          ConnState.unpaired => ('Pair with mu Desktop', 'Open Settings, Remote Control in mu Desktop and scan the QR code. Everything is end-to-end encrypted.'),
-          ConnState.connecting => ('Connecting to $host', 'Setting up the encrypted link. This usually takes a few seconds.'),
-          ConnState.reconnecting => ('Looking for $host', 'Make sure mu is open on the desktop with Remote Control enabled.'),
-          ConnState.offline => ('Not connected', 'The phone is not trying to reach $host right now.'),
+          ConnState.unpaired => ('Pair with mu Desktop', 'Scan the QR code in mu Desktop, under Settings, Remote Control.'),
+          ConnState.connecting => ('Connecting to $host', 'This takes a few seconds.'),
+          ConnState.reconnecting => ('Looking for $host', 'Is mu open there, with Remote Control on?'),
+          ConnState.offline => ('Not connected', 'The phone stopped trying to reach $host.'),
           ConnState.needsRepair when conn.firstPairing => (
               'This code does not work',
-              'It expired, was already used, or was copied only in part. Open Settings, Remote Control in mu Desktop and scan the code shown there now.',
+              'It expired or was already used. Scan the one mu Desktop shows now.',
             ),
-          ConnState.needsRepair => ('Pairing was removed', '$hostCap no longer recognises this phone. Scan a fresh QR code to pair again.'),
+          ConnState.needsRepair => ('Pairing was removed', '$hostCap no longer knows this phone. Scan a new QR code.'),
           ConnState.connected => ('Connected', 'Connected to $host.'),
         };
         final showError = s != ConnState.unpaired &&
@@ -116,7 +116,7 @@ class _PairScreenState extends State<PairScreen> {
                             const SizedBox(height: MuSpace.x5),
                             Semantics(header: true, child: Text(title, textAlign: TextAlign.center, style: MuText.display)),
                             const SizedBox(height: MuSpace.x3),
-                            Text(body, textAlign: TextAlign.center, style: MuText.bodySmall.copyWith(height: 1.6)),
+                            Text(body, textAlign: TextAlign.center, style: MuText.body.copyWith(color: MuColors.ink2)),
                             if (core.initError != null) ...[
                               const SizedBox(height: MuSpace.x4),
                               _Notice(core.initError!),
@@ -189,8 +189,17 @@ class _PairScreenState extends State<PairScreen> {
                               const SizedBox(height: MuSpace.x2),
                               MuButton(label: 'Connect with ticket', expand: true, onPressed: busy ? null : _submitPaste),
                             ],
+                            const SizedBox(height: MuSpace.x6),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.lock_outline_rounded, size: MuIcon.sm, color: MuColors.ok),
+                                const SizedBox(width: MuSpace.x2),
+                                Flexible(child: Text('End-to-end encrypted', style: MuText.caption)),
+                              ],
+                            ),
                             if (conn.hasTicket) ...[
-                              const SizedBox(height: MuSpace.x6),
+                              const SizedBox(height: MuSpace.x4),
                               MuButton(
                                 label: 'Forget this desktop',
                                 icon: Icons.delete_outline_rounded,
@@ -235,7 +244,7 @@ class _Notice extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(padding: const EdgeInsets.only(top: 1), child: Icon(Icons.error_outline_rounded, size: 18, color: MuColors.danger)),
+            Padding(padding: const EdgeInsets.only(top: 1), child: Icon(Icons.error_outline_rounded, size: MuIcon.md, color: MuColors.danger)),
             const SizedBox(width: MuSpace.x2),
             Expanded(child: Text(text, style: MuText.bodySmall.copyWith(color: MuColors.danger))),
           ],

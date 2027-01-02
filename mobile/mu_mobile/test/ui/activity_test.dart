@@ -33,7 +33,7 @@ void main() {
       expectNoException(t);
       await t.scrollUntilVisible(find.byType(TimelineView), 300, scrollable: tabList());
       await t.pump();
-      expect(find.text('TIMELINE'), findsOneWidget);
+      expect(find.text('Timeline'), findsOneWidget);
       expect(find.text('Orchestrator'), findsWidgets);
       expect(find.text('Coder'), findsWidgets);
       expect(find.text('Tester'), findsWidgets);
@@ -99,7 +99,7 @@ void main() {
 
     await rig.emit(t, now(fixture('snapshot_idle')));
     expect(find.byType(TimelineView), findsNothing);
-    expect(find.text('No workers yet.'), findsOneWidget);
+    expect(find.text('No workers yet'), findsOneWidget);
     await rig.emit(t, now(samples.legacySnapshot(running: false)));
     expect(find.byType(TimelineView), findsNothing);
     expectNoException(t);

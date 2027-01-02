@@ -38,6 +38,8 @@ pub(super) const UPLOADS_MAX_BYTES: u64 = 500 * 1024 * 1024;
 /// ... and to files younger than this.
 pub(super) const UPLOADS_MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 const UPLOADS_DIR_NAME: &str = "mobile-uploads";
+/// The id a phone picks mu Agent by; it is a switch of the session, not a catalog model.
+const MU_AGENT_ID: &str = "mu-agent";
 
 /// Whether a phone may switch on "bypass permissions" through `approve{bypass:true}`.
 ///
@@ -342,25 +344,32 @@ fn model_json(m: &ModelSpec) -> Value {
     })
 }
 
-/// `models{}`: the read-only catalog the stage pickers offer.
+/// mu Agent in the shape of a model (`models`, and the reply to picking it).
+fn mu_agent_json() -> Value {
+    json!({"id": MU_AGENT_ID, "name": crate::mu_agent::NAME, "provider": "mu"})
+}
+
+/// `models{}`: the read-only catalog the stage pickers offer, mu Agent first.
 pub(super) fn models_reply(catalog: &[ModelSpec]) -> Value {
     json!({
         "ok": true,
-        "models": catalog.iter().map(model_json).collect::<Vec<_>>(),
+        "models": std::iter::once(mu_agent_json()).chain(catalog.iter().map(model_json)).collect::<Vec<_>>(),
         "efforts": EffortLevel::all().iter().map(|e| e.cli_value()).collect::<Vec<_>>(),
     })
 }
 
 /// `set_stage_model`: changes only the model and effort of one stage, never while a run is
-/// active, and only to a catalog model and a known effort.
+/// active, and only to a catalog model (or mu Agent, for the lead) and a known effort. The second
+/// value is what mu Agent has to be switched to (`MuApp::set_mu_agent`), `None` to leave it.
 pub(super) fn apply_stage_model(
     sess: &mut Session,
     catalog: &[ModelSpec],
     run_active: bool,
     params: &Value,
-) -> Value {
+) -> (Value, Option<bool>) {
+    let fail = |code: &str| (err_reply(code), None);
     if run_active {
-        return json!({"ok": false, "error": "run_active"});
+        return fail("run_active");
     }
     let Some(stage) = params
         .get("stage")
@@ -368,25 +377,35 @@ pub(super) fn apply_stage_model(
         .map(|v| v as usize)
         .filter(|&i| i < sess.nodes.len())
     else {
-        return json!({"ok": false, "error": "stage_not_found"});
+        return fail("stage_not_found");
     };
     let model_id = params.get("model_id").and_then(|v| v.as_str()).unwrap_or("");
-    let Some(model) = ModelSpec::resolve_from_catalog(model_id, catalog) else {
-        return json!({"ok": false, "error": "unknown_model"});
-    };
+    let mu = model_id == MU_AGENT_ID;
+    if mu && stage != 0 {
+        return fail("mu_agent_lead_only");
+    }
+    let model = ModelSpec::resolve_from_catalog(model_id, catalog);
+    if !mu && model.is_none() {
+        return fail("unknown_model");
+    }
     let effort_raw = params.get("effort").and_then(|v| v.as_str()).unwrap_or("");
     let Some(effort) = effort_from_str(effort_raw) else {
-        return json!({"ok": false, "error": "unknown_effort"});
+        return fail("unknown_effort");
     };
+    // mu Agent keeps the stage's own model. Saying "on" again would forget its lead.
+    let switch = (stage == 0 && sess.mu_agent != mu).then_some(mu);
     let node = &mut sess.nodes[stage];
-    node.model = model;
+    if let Some(model) = model.filter(|_| !mu) {
+        node.model = model;
+    }
     node.effort = effort;
-    json!({
+    let reply = json!({
         "ok": true,
         "stage": stage,
-        "model": model_json(&node.model),
+        "model": if mu { mu_agent_json() } else { model_json(&node.model) },
         "effort": node.effort.cli_value(),
-    })
+    });
+    (reply, switch)
 }
 
 // ---------------------------------------------------------------------------
@@ -930,7 +949,10 @@ impl MuApp {
                 let sid = self.active_session().id.clone();
                 let busy = self.active_runs.contains_key(&sid) || self.bg_reviews.contains_key(&sid);
                 let catalog = self.provider_catalog.models.clone();
-                let reply = apply_stage_model(self.active_session_mut(), &catalog, busy, params);
+                let (reply, mu) = apply_stage_model(self.active_session_mut(), &catalog, busy, params);
+                if let Some(on) = mu {
+                    self.set_mu_agent(&sid, on, cx);
+                }
                 if reply.get("ok") == Some(&json!(true)) {
                     self.persist_session(&sid, cx);
                     cx.notify();
@@ -1198,7 +1220,8 @@ pub(super) mod tests {
         let r = models_reply(&ModelSpec::catalog());
         assert_eq!(r["ok"], true);
         let models = r["models"].as_array().unwrap();
-        assert_eq!(models.len(), ModelSpec::catalog().len());
+        assert_eq!(models.len(), ModelSpec::catalog().len() + 1);
+        assert_eq!(models[0], json!({"id": "mu-agent", "name": "mu Agent", "provider": "mu"}));
         for m in models {
             assert!(m["id"].is_string() && m["name"].is_string() && m["provider"].is_string());
         }
@@ -1209,12 +1232,13 @@ pub(super) mod tests {
     fn set_stage_model_changes_only_model_and_effort() {
         let mut s = session("a");
         let (sandbox, trigger, role) = (s.nodes[0].sandbox, s.nodes[0].trigger, s.nodes[0].role.clone());
-        let ok = apply_stage_model(
+        let (ok, mu) = apply_stage_model(
             &mut s,
             &ModelSpec::catalog(),
             false,
             &json!({"stage": 0, "model_id": "haiku", "effort": "high"}),
         );
+        assert_eq!(mu, None);
         assert_eq!(ok["ok"], true, "{ok}");
         assert_eq!(s.nodes[0].model.cli_model_id, "haiku");
         assert_eq!(s.nodes[0].effort, EffortLevel::High);
@@ -1225,7 +1249,7 @@ pub(super) mod tests {
         assert_eq!(ok["model"]["id"], "haiku");
 
         let before = s.nodes[0].model.clone();
-        let bad = |s: &mut Session, running: bool, p: Value| apply_stage_model(s, &ModelSpec::catalog(), running, &p);
+        let bad = |s: &mut Session, running: bool, p: Value| apply_stage_model(s, &ModelSpec::catalog(), running, &p).0;
         let good = json!({"stage": 0, "model_id": "sonnet", "effort": "low"});
         assert_eq!(bad(&mut s, true, good)["error"], "run_active");
         assert_eq!(s.nodes[0].model, before, "refused while a run is active");
@@ -1247,6 +1271,26 @@ pub(super) mod tests {
         );
         assert_eq!(s.nodes[0].model, before, "errors change nothing");
         let _ = SandboxMode::ReadOnly;
+    }
+
+    #[test]
+    fn set_stage_model_switches_mu_agent_for_the_lead_only() {
+        let mut s = session("a");
+        let model = s.nodes[0].model.clone();
+        let pick = |s: &mut Session, stage: usize, id: &str, effort: &str| {
+            apply_stage_model(s, &ModelSpec::catalog(), false, &json!({"stage": stage, "model_id": id, "effort": effort}))
+        };
+        let (reply, mu) = pick(&mut s, 0, "mu-agent", "low");
+        assert_eq!((reply["model"]["id"].as_str(), mu), (Some("mu-agent"), Some(true)));
+        assert_eq!((&s.nodes[0].model, s.nodes[0].effort), (&model, EffortLevel::Low), "the real model stays");
+        s.mu_agent = true;
+        assert_eq!(pick(&mut s, 0, "mu-agent", "high").1, None, "a new effort does not switch it on again");
+        assert_eq!(pick(&mut s, 1, "haiku", "high").1, None, "a worker never touches it");
+        let effort = s.nodes[0].effort;
+        assert_eq!(pick(&mut s, 1, "mu-agent", "low").0["error"], "mu_agent_lead_only");
+        assert_eq!(pick(&mut s, 0, "haiku", "extreme").1, None);
+        assert_eq!((&s.nodes[0].model, s.nodes[0].effort), (&model, effort), "errors change nothing");
+        assert_eq!(pick(&mut s, 0, "haiku", "low").1, Some(false), "a model picked by hand ends it");
     }
 
     fn worker(id: &str, out: &str) -> ActiveWorkerSnapshot {

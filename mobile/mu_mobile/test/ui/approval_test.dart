@@ -263,7 +263,7 @@ void main() {
   testWidgets('offline: card buttons are disabled with the reconnecting line; no snackbar, no tap goes out', (t) async {
     final rig = await open(t);
     await rig.status(t, 'disconnected', kind: 'network', error: 'gone');
-    expect(find.text('Reconnecting — this may already be handled on the desktop'), findsOneWidget);
+    expect(find.text('Reconnecting. This may already be handled on the desktop'), findsOneWidget);
     expect(t.widget<MuButton>(find.widgetWithText(MuButton, 'Deny')).onPressed, isNull);
     expect(t.widget<MuButton>(find.widgetWithText(MuButton, 'Approve anyway')).onPressed, isNull);
     await t.tap(find.text('Deny'), warnIfMissed: false);

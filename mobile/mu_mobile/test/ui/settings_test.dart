@@ -26,9 +26,9 @@ void main() {
       await rig.connect(t, withBypass(true), open: false);
       await openSettings(t);
       expectNoException(t);
-      expect(find.text('Stay connected in background'), findsOneWidget);
+      expect(find.text('Stay connected'), findsOneWidget);
       await t.scrollUntilVisible(find.text('Forget this desktop'), 300, scrollable: find.byType(Scrollable).last);
-      await t.scrollUntilVisible(find.textContaining('end-to-end encrypted over iroh'), 300, scrollable: find.byType(Scrollable).last);
+      await t.scrollUntilVisible(find.text('End-to-end encrypted'), 300, scrollable: find.byType(Scrollable).last);
       expectNoException(t);
       await t.tap(find.byIcon(Icons.arrow_back_rounded));
       await settle(t);
@@ -46,14 +46,14 @@ void main() {
     final before = backend.permissionRequests;
     expect(before, 0);
     await t.runAsync(() async {
-      await t.tap(find.text('Stay connected in background'));
+      await t.tap(find.text('Stay connected'));
       await Future<void>.delayed(const Duration(milliseconds: 20));
     });
     await settle(t);
     expect(backend.permissionRequests, before + 1); // the toggle asks exactly once
     expect(backend.serviceRunning, isTrue);
     expect(rig.core.notifications.stayConnected.value, isTrue);
-    expect(find.textContaining('persistent notification'), findsOneWidget);
+    expect(find.textContaining('permanent notification'), findsOneWidget);
     await t.tap(find.byIcon(Icons.arrow_back_rounded));
     await settle(t);
     await rig.shutdown(t);
@@ -66,7 +66,7 @@ void main() {
     await rig.connect(t, fixture('snapshot_running'), open: false);
     await openSettings(t);
     await t.runAsync(() async {
-      await t.tap(find.text('Stay connected in background'));
+      await t.tap(find.text('Stay connected'));
       await Future<void>.delayed(const Duration(milliseconds: 20));
     });
     await settle(t);
@@ -126,7 +126,7 @@ void main() {
     await t.ensureVisible(off);
     await settle(t);
     expect(find.text('Approvals are off'), findsOneWidget);
-    expect(find.textContaining('only be switched off from an approval request'), findsOneWidget);
+    expect(find.text('The desktop runs commands without asking you.'), findsOneWidget);
     await t.tap(off);
     await settle(t);
     expect(rig.fake.sentOf('set_bypass'), isEmpty);
@@ -175,7 +175,7 @@ void main() {
     await pumpApp(t, rig);
     await rig.connect(t, fixture('snapshot_running'), open: false);
     await openSettings(t);
-    expect(find.textContaining('available in the Android app'), findsOneWidget);
+    expect(find.text('Only in the Android app'), findsOneWidget);
     expect(find.text('Approvals and questions'), findsNothing);
     await t.tap(find.byIcon(Icons.arrow_back_rounded));
     await settle(t);

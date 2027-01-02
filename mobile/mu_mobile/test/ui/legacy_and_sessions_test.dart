@@ -74,8 +74,8 @@ void main() {
     // Waiting for an approval: above the running one.
     expect(t.getTopLeft(find.text('Release checklist')).dy, lessThan(t.getTopLeft(find.text('Refactor settings page')).dy));
     expect(find.text('Old experiment'), findsNothing);
-    await t.ensureVisible(find.text('ARCHIVED (1)'));
-    await t.tap(find.text('ARCHIVED (1)'));
+    await t.ensureVisible(find.text('Archived (1)'));
+    await t.tap(find.text('Archived (1)'));
     await t.pump();
     expect(find.text('Old experiment'), findsOneWidget);
 
@@ -106,11 +106,11 @@ void main() {
     final rig = Rig();
     await pumpApp(t, rig);
     await rig.connect(t, snap, open: false);
-    for (final h in ['TODAY', 'YESTERDAY', 'EARLIER']) {
+    for (final h in ['Today', 'Yesterday', 'Earlier']) {
       expect(find.text(h), findsOneWidget);
     }
-    expect(find.text('PINNED'), findsNothing);
-    expect(t.getTopLeft(find.text('Day 2')).dy, lessThan(t.getTopLeft(find.text('YESTERDAY')).dy));
+    expect(find.text('Pinned'), findsNothing);
+    expect(t.getTopLeft(find.text('Day 2')).dy, lessThan(t.getTopLeft(find.text('Yesterday')).dy));
     await rig.shutdown(t);
   });
 
@@ -202,6 +202,7 @@ void main() {
         };
     await pumpApp(t, rig);
     await rig.connect(t, fixture('snapshot_running'), open: false);
+    await settle(t); // the words slide in once the list is known to fit
     await t.tap(find.text('New session'));
     await settle(t);
     expect(find.text('New session in'), findsOneWidget);

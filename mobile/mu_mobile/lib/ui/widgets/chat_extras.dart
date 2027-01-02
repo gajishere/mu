@@ -79,10 +79,18 @@ class SuggestedReply extends StatelessWidget {
             radius: 99,
             semanticLabel: 'Suggested reply: $text',
             onTap: onUse,
+            minSize: const Size(48, 40),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x2),
-              decoration: BoxDecoration(color: MuColors.bg2, borderRadius: BorderRadius.circular(20)),
-              child: Text(text, style: MuText.bodySmall.copyWith(color: MuColors.ink1), maxLines: 2, overflow: TextOverflow.ellipsis),
+              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
+              decoration: BoxDecoration(borderRadius: BorderRadius.circular(20), border: Border.all(color: MuColors.lineStrong)),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(child: Text(text, style: MuText.label, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  const SizedBox(width: MuSpace.x2),
+                  Icon(Icons.south_rounded, size: MuIcon.sm, color: MuColors.ink3),
+                ],
+              ),
             ),
           ),
         ),
@@ -92,35 +100,17 @@ class SuggestedReply extends StatelessWidget {
 // -- suggested tasks ------------------------------------------------------------------------------------------------
 
 /// Work the lead suggests for a session of its own: start it or wave it away.
-class SideTasks extends StatelessWidget {
-  const SideTasks({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final core = CoreScope.of(context);
-    return ListenableBuilder(
-      listenable: Listenable.merge([core.store.sideTasks, core.connection]),
-      builder: (context, _) => Column(
-        children: [
-          for (final t in core.store.sideTasks.value)
-            _SideTaskCard(t, key: ValueKey(t.id), store: core.store, online: core.connection.isConnected),
-        ],
-      ),
-    );
-  }
-}
-
-class _SideTaskCard extends StatefulWidget {
-  const _SideTaskCard(this.t, {super.key, required this.store, required this.online});
+class SideTaskRow extends StatefulWidget {
+  const SideTaskRow(this.t, {super.key, required this.store, required this.online});
   final SideTask t;
   final SessionStore store;
   final bool online;
 
   @override
-  State<_SideTaskCard> createState() => _SideTaskCardState();
+  State<SideTaskRow> createState() => _SideTaskRowState();
 }
 
-class _SideTaskCardState extends State<_SideTaskCard> {
+class _SideTaskRowState extends State<SideTaskRow> {
   bool _busy = false;
 
   Future<void> _start() async {
@@ -136,24 +126,23 @@ class _SideTaskCardState extends State<_SideTaskCard> {
   }
 
   @override
-  Widget build(BuildContext context) => Container(
-        margin: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, 0),
-        padding: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x1, MuSpace.x2),
-        decoration: muSurface(MuLevel.raised, radius: MuRadius.lg),
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x1, MuSpace.x1, MuSpace.x1),
         child: Row(
           children: [
+            Icon(Icons.lightbulb_outline_rounded, size: MuIcon.sm, color: MuColors.ink3, semanticLabel: 'Suggested task'),
+            const SizedBox(width: MuSpace.x2),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Suggested task', style: MuText.caption),
                   Text(widget.t.title, style: MuText.label, maxLines: 2, overflow: TextOverflow.ellipsis),
-                  if (widget.t.why.isNotEmpty) Text(widget.t.why, style: MuText.caption, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  if (widget.t.why.isNotEmpty) Text(widget.t.why, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
                 ],
               ),
             ),
             const SizedBox(width: MuSpace.x2),
-            MuButton(label: 'Start', loading: _busy, onPressed: widget.online && !_busy ? _start : null),
+            MuButton(label: 'Start', kind: MuButtonKind.ghost, loading: _busy, onPressed: widget.online && !_busy ? _start : null),
             MuIconButton(
               icon: Icons.close_rounded,
               label: 'Dismiss the suggested task',
@@ -167,47 +156,43 @@ class _SideTaskCardState extends State<_SideTaskCard> {
 
 // -- check ----------------------------------------------------------------------------------------------------------
 
-/// The result of the project's own tests, in one line. A tap shows all of it.
-class CheckStrip extends StatelessWidget {
-  const CheckStrip({super.key});
+/// The result of the project's own tests, in one line; only its sign when it is not [wide]. A tap shows all of it.
+class CheckLine extends StatelessWidget {
+  const CheckLine(this.c, {super.key, required this.wide});
+  final CheckInfo c;
+  final bool wide;
 
   @override
   Widget build(BuildContext context) {
     final core = CoreScope.of(context);
     final store = core.store;
-    return ListenableBuilder(
-      listenable: Listenable.merge([store.check, store.actions, core.connection]),
-      builder: (context, _) {
-        final c = store.check.value;
-        if (c == null) return const SizedBox.shrink();
-        final (icon, color, title) = switch (c.state) {
-          'running' => (null, MuColors.signal, 'Checking the work'),
-          'passed' => (Icons.check_circle_rounded, c.stale ? MuColors.ink3 : MuColors.ok, 'Check passed'),
-          'failed' => (Icons.error_outline_rounded, c.stale ? MuColors.ink3 : MuColors.danger, 'Check failed'),
-          _ => (Icons.help_outline_rounded, MuColors.ink3, 'Not checked'),
-        };
-        final more = [if (c.stale) 'files changed since', c.headline.isEmpty ? c.command : c.headline].join('  ·  ');
-        return Container(
-          margin: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, 0),
-          decoration: muSurface(MuLevel.raised, radius: MuRadius.lg),
-          clipBehavior: Clip.antiAlias,
-          child: Pressable(
+    final (icon, color, title) = switch (c.state) {
+      'running' => (null, MuColors.signal, 'Checking the work'),
+      'passed' => (Icons.check_circle_rounded, c.stale ? MuColors.ink3 : MuColors.ok, 'Check passed'),
+      'failed' => (Icons.error_outline_rounded, c.stale ? MuColors.ink3 : MuColors.danger, 'Check failed'),
+      _ => (Icons.help_outline_rounded, MuColors.ink3, 'Not checked'),
+    };
+    final more = [if (c.stale) 'files changed since', c.headline.isEmpty ? c.command : c.headline].join('  ·  ');
+    return Pressable(
             radius: 0,
             semanticLabel: '$title. $more',
             onTap: () => showMuSheet<void>(
               context,
               (ctx) => MuSheet(
                 title: title,
-                footer: MuButton(
-                  label: 'Check again',
-                  kind: MuButtonKind.primary,
-                  expand: true,
-                  onPressed: store.actions.value.check && core.connection.isConnected
-                      ? () {
-                          Navigator.pop(ctx);
-                          runAndReport(context, store.runAction('check'));
-                        }
-                      : null,
+                footer: ListenableBuilder(
+                  listenable: Listenable.merge([store.actions, core.connection]),
+                  builder: (_, __) => MuButton(
+                    label: 'Check again',
+                    kind: MuButtonKind.primary,
+                    expand: true,
+                    onPressed: store.actions.value.check && core.connection.isConnected
+                        ? () {
+                            Navigator.pop(ctx);
+                            runAndReport(context, store.runAction('check'));
+                          }
+                        : null,
+                  ),
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: MuSpace.x5, vertical: MuSpace.x2),
@@ -217,7 +202,7 @@ class CheckStrip extends StatelessWidget {
                       if (c.headline.isNotEmpty) Text(c.headline, style: MuText.body),
                       if (c.command.isNotEmpty) ...[
                         const SizedBox(height: MuSpace.x2),
-                        Text(c.command, style: MuText.mono.copyWith(fontSize: 12.5, color: MuColors.ink2)),
+                        Text(c.command, style: MuText.monoSmall),
                       ],
                       if (c.stale) ...[
                         const SizedBox(height: MuSpace.x2),
@@ -231,19 +216,20 @@ class CheckStrip extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
               child: Row(
+                mainAxisSize: wide ? MainAxisSize.max : MainAxisSize.min,
+                mainAxisAlignment: wide ? MainAxisAlignment.start : MainAxisAlignment.center,
                 children: [
-                  SizedBox(width: 16, child: Center(child: icon == null ? PulseDot(color: color) : Icon(icon, size: 16, color: color))),
-                  const SizedBox(width: MuSpace.x2),
-                  Text(title, style: MuText.label),
-                  const SizedBox(width: MuSpace.x2),
-                  Expanded(child: Text(more, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  SizedBox(width: 16, child: Center(child: icon == null ? PulseDot(color: color) : Icon(icon, size: MuIcon.sm, color: color))),
+                  if (wide) ...[
+                    const SizedBox(width: MuSpace.x2),
+                    Text(title, style: MuText.label),
+                    const SizedBox(width: MuSpace.x2),
+                    Expanded(child: Text(more, style: MuText.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ],
                 ],
               ),
             ),
-          ),
-        );
-      },
-    );
+          );
   }
 }
 
@@ -266,7 +252,7 @@ Future<void> showToolDetails(BuildContext context, ToolCall t) {
           slivers: [
             SliverPadding(
               padding: const EdgeInsets.fromLTRB(MuSpace.x5, MuSpace.x2, MuSpace.x5, MuSpace.x3),
-              sliver: SliverToBoxAdapter(child: SelectableText(target, style: MuText.mono.copyWith(fontSize: 12.5, color: MuColors.ink2))),
+              sliver: SliverToBoxAdapter(child: SelectableText(target, style: MuText.monoSmall)),
             ),
             if (r == null)
               const SliverToBoxAdapter(
@@ -339,7 +325,7 @@ class _DetailLine extends StatelessWidget {
                 ? MuColors.dangerSoft
                 : null,
         padding: const EdgeInsets.symmetric(horizontal: MuSpace.x5, vertical: 1),
-        child: Text(line, style: MuText.mono.copyWith(fontSize: 12)),
+        child: Text(line, style: MuText.monoSmall.copyWith(color: MuColors.ink1)),
       );
 }
 
@@ -408,7 +394,7 @@ class _MuPictureState extends State<MuPicture> {
     Widget missing() => Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.image_outlined, size: 18, color: MuColors.ink3),
+            Icon(Icons.image_outlined, size: MuIcon.md, color: MuColors.ink3),
             const SizedBox(width: MuSpace.x2),
             Flexible(child: Text(name, style: MuText.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis)),
           ],
@@ -573,10 +559,10 @@ class PaceStrip extends StatelessWidget {
                 child: Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x3),
-                  decoration: BoxDecoration(color: MuColors.bg2, borderRadius: MuRadius.rLg),
+                  decoration: muSurface(MuLevel.raised),
                   child: Row(
                     children: [
-                      Icon(Icons.speed_rounded, size: 18, color: MuColors.warn),
+                      Icon(Icons.speed_rounded, size: MuIcon.md, color: MuColors.warn),
                       const SizedBox(width: MuSpace.x3),
                       Expanded(child: Text(_text(p), style: MuText.bodySmall.copyWith(color: MuColors.ink1))),
                     ],

@@ -253,7 +253,7 @@ class _Header extends StatelessWidget {
                                     key: ValueKey(title), style: MuText.headline, maxLines: 1, overflow: TextOverflow.ellipsis),
                               ),
                             ),
-                            Icon(Icons.unfold_more_rounded, size: 16, color: MuColors.ink3),
+                            Icon(Icons.unfold_more_rounded, size: MuIcon.sm, color: MuColors.ink3),
                           ],
                         ),
                         const SizedBox(height: 2),

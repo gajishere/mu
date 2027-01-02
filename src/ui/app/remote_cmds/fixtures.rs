@@ -713,12 +713,10 @@ fn fixture_replies() {
     let renamed = apply_rename(&mut sessions, "sess-r", "  New   title ").unwrap();
     let too_big = json!({"base64_data": "A".repeat(MAX_ATTACHMENTS_TOTAL / 3 * 4 + 8)});
     let mut stage_sess = s.clone();
-    let stage_ok = apply_stage_model(
-        &mut stage_sess,
-        &ModelSpec::catalog(),
-        false,
-        &json!({"stage": 0, "model_id": "sonnet", "effort": "high"}),
-    );
+    let set_stage = |sess: &mut Session, busy: bool, stage: usize, id: &str, effort: &str| {
+        apply_stage_model(sess, &ModelSpec::catalog(), busy, &json!({"stage": stage, "model_id": id, "effort": effort})).0
+    };
+    let stage_ok = set_stage(&mut stage_sess, false, 0, "sonnet", "high");
 
     let replies = json!({
         "state": "see snapshot_*.json (the reply is the snapshot itself)",
@@ -768,10 +766,12 @@ fn fixture_replies() {
         "entries_before_not_found": entries_before_reply(&s, &json!({"id": "nope"})),
         "models": models_reply(&ModelSpec::catalog()),
         "set_stage_model_ok": stage_ok,
-        "set_stage_model_run_active": apply_stage_model(&mut stage_sess, &ModelSpec::catalog(), true, &json!({"stage": 0, "model_id": "sonnet", "effort": "low"})),
-        "set_stage_model_unknown_model": apply_stage_model(&mut stage_sess, &ModelSpec::catalog(), false, &json!({"stage": 0, "model_id": "nope", "effort": "low"})),
-        "set_stage_model_unknown_effort": apply_stage_model(&mut stage_sess, &ModelSpec::catalog(), false, &json!({"stage": 0, "model_id": "sonnet", "effort": "nope"})),
-        "set_stage_model_stage_not_found": apply_stage_model(&mut stage_sess, &ModelSpec::catalog(), false, &json!({"stage": 99, "model_id": "sonnet", "effort": "low"})),
+        "set_stage_model_run_active": set_stage(&mut stage_sess, true, 0, "sonnet", "low"),
+        "set_stage_model_unknown_model": set_stage(&mut stage_sess, false, 0, "nope", "low"),
+        "set_stage_model_unknown_effort": set_stage(&mut stage_sess, false, 0, "sonnet", "nope"),
+        "set_stage_model_stage_not_found": set_stage(&mut stage_sess, false, 99, "sonnet", "low"),
+        "set_stage_model_mu_agent_ok": set_stage(&mut stage_sess, false, 0, "mu-agent", "high"),
+        "set_stage_model_mu_agent_lead_only": set_stage(&mut stage_sess, false, 1, "mu-agent", "high"),
     });
     let mut replies = replies;
     fix_times(&mut replies);
@@ -991,4 +991,19 @@ fn snapshot_announces_proto_caps_clock_and_bypass() {
     let line = idle_scene().json_string();
     let pos = line.rfind(",\"server_now_ms\":").unwrap();
     assert!(line[pos..].find('}').unwrap() == line[pos..].len() - 1);
+}
+
+#[test]
+fn snapshot_shows_mu_agent_as_the_lead_with_the_real_model_beside_it() {
+    let mut s = session("sess-mu", "mu");
+    let real = s.nodes[0].model.display_name.clone();
+    let nodes = |s: &Session| Scene::new(vec![s.clone()]).value()["active_session"]["nodes"].clone();
+    let off = nodes(&s);
+    assert_eq!((off[0]["model"].as_str(), off[0]["provider"].as_str()), (Some(real.as_str()), Some(s.nodes[0].model.provider.cli_label())));
+    assert!(off[0].get("lead_model").is_none());
+    s.mu_agent = true;
+    let on = nodes(&s);
+    assert_eq!((on[0]["model"].as_str(), on[0]["provider"].as_str()), (Some("mu Agent"), Some("mu")));
+    assert_eq!(on[0]["lead_model"], real.as_str());
+    assert!(on[1].get("lead_model").is_none(), "only the lead");
 }

@@ -22,6 +22,7 @@ class MuButton extends StatelessWidget {
     this.loading = false,
     this.expand = false,
     this.pill = false,
+    this.labelShare = 1,
     this.semanticLabel,
     this.armProgress,
   });
@@ -34,6 +35,9 @@ class MuButton extends StatelessWidget {
 
   /// Fully round ends, for a button that floats over a list.
   final bool pill;
+
+  /// How much of the label's width shows, 0 to 1: at 0 a [pill] is a circle with only its icon.
+  final double labelShare;
   final String? semanticLabel;
   final double? armProgress;
 
@@ -58,6 +62,12 @@ class MuButton extends StatelessWidget {
       }
     }
     final shownIcon = icon ?? (_isDanger ? Icons.warning_amber_rounded : null);
+    final text = Text(
+      label,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: MuText.headline.copyWith(color: fg, fontSize: 14),
+    );
     final content = Row(
       mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
@@ -69,16 +79,12 @@ class MuButton extends StatelessWidget {
             child: CircularProgressIndicator(strokeWidth: 2, color: fg),
           )
         else if (shownIcon != null)
-          Icon(shownIcon, size: 18, color: fg),
-        if (loading || shownIcon != null) const SizedBox(width: MuSpace.x2),
-        Flexible(
-          child: Text(
-            label,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: MuText.headline.copyWith(color: fg, fontSize: 14),
-          ),
-        ),
+          Icon(shownIcon, size: MuIcon.md, color: fg),
+        if (loading || shownIcon != null) SizedBox(width: MuSpace.x2 * labelShare),
+        if (labelShare == 1)
+          Flexible(child: text)
+        else if (labelShare > 0)
+          Flexible(child: ClipRect(child: Align(alignment: Alignment.centerLeft, widthFactor: labelShare, heightFactor: 1, child: Opacity(opacity: labelShare, child: text)))),
       ],
     );
     final Widget inner = armProgress == null
@@ -102,17 +108,18 @@ class MuButton extends StatelessWidget {
           );
     final box = Container(
       constraints: const BoxConstraints(minHeight: 48),
-      padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x2),
+      // 13 + the border + the icon: 48 wide without the label.
+      padding: EdgeInsets.symmetric(horizontal: 13 + (MuSpace.x4 - 13) * labelShare, vertical: MuSpace.x2),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: pill ? BorderRadius.circular(24) : MuRadius.rSm,
+        borderRadius: pill ? BorderRadius.circular(24) : MuRadius.rMd,
         border: Border.all(color: border),
       ),
       clipBehavior: armProgress != null ? Clip.antiAlias : Clip.none,
       child: inner,
     );
     final p = Pressable(
-      radius: pill ? 24 : MuRadius.sm,
+      radius: pill ? 24 : MuRadius.md,
       onTap: loading || arming ? null : onPressed,
       semanticLabel: semanticLabel ?? label,
       dimDisabled: false,
@@ -130,7 +137,7 @@ class MuIconButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     Color? color,
-    this.size = 22,
+    this.size = MuIcon.lg,
     this.selected,
     this.filled = false,
   }) : _color = color;
@@ -253,12 +260,12 @@ class StatusDot extends StatelessWidget {
   }
 }
 
-/// Number badge for the navigation. One colour for everything that needs the user ([MuColors.signal]);
+/// Number badge for the navigation. One colour for everything that needs the user ([MuColors.attention]);
 /// [neutral] is the quiet variant (a plain count, e.g. running workers) and never asks for attention.
 class CountBadge extends StatelessWidget {
   const CountBadge({super.key, required this.count, this.neutral = false});
   final int count;
-  Color get color => MuColors.signal;
+  Color get color => MuColors.attention;
   final bool neutral;
 
   @override
@@ -277,8 +284,8 @@ class CountBadge extends StatelessWidget {
         count > 9 ? '9+' : '$count',
         style: MuText.caption.copyWith(
           height: 1.1,
-          fontWeight: FontWeight.w500,
-          color: neutral ? MuColors.ink2 : MuColors.onSignal,
+          fontWeight: FontWeight.w600,
+          color: neutral ? MuColors.ink2 : MuColors.onAttention,
         ),
       ),
     );
@@ -305,7 +312,7 @@ Color usageColor(double pct) => switch (usageLevel(pct)) {
       UsageLevel.calm => MuColors.ink2,
     };
 
-/// Section heading: small grey capitals, read out as normal words.
+/// Section heading, in normal words.
 class SectionLabel extends StatelessWidget {
   const SectionLabel(this.text, {super.key, this.trailing});
   final String text;
@@ -319,7 +326,7 @@ class SectionLabel extends StatelessWidget {
         Flexible(
           child: Semantics(
             header: true,
-            child: Text(text.toUpperCase(), semanticsLabel: text, style: MuText.overline, maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: Text(text, style: MuText.overline, maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
         ),
         if (trailing != null) Flexible(child: trailing!),
@@ -328,39 +335,135 @@ class SectionLabel extends StatelessWidget {
   }
 }
 
-/// The desktop's card: hairline border, a header band, and the content below it.
-class MuCard extends StatelessWidget {
-  const MuCard({super.key, this.header, required this.child, this.padding = const EdgeInsets.all(MuSpace.x3), this.border, this.band, this.margin});
-  final Widget? header;
-  final Widget child;
-  final EdgeInsets padding;
+/// Rows that belong together on one quiet surface, split by hairlines. [inset]: where the hairline starts (rows with
+/// an icon let it start at their text).
+class MuGroup extends StatelessWidget {
+  const MuGroup({super.key, required this.children, this.margin, this.inset = MuSpace.x4, this.border});
+  final List<Widget> children;
   final EdgeInsets? margin;
-  final Color? border, band;
+  final double inset;
+  final Color? border;
 
   @override
   Widget build(BuildContext context) => Container(
         width: double.infinity,
         margin: margin,
-        decoration: muSurface(MuLevel.raised, border: border),
+        decoration: muSurface(MuLevel.raised),
         foregroundDecoration: muEdge(border: border),
         clipBehavior: Clip.antiAlias,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (header != null)
-              Container(
-                constraints: const BoxConstraints(minHeight: 40),
-                alignment: Alignment.centerLeft,
-                padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x1),
-                decoration: BoxDecoration(
-                  color: band ?? MuColors.bg1,
-                  border: Border(bottom: BorderSide(color: border ?? MuColors.line)),
-                ),
-                child: header,
-              ),
-            Padding(padding: padding, child: child),
+            for (final (i, c) in children.indexed) ...[
+              if (i > 0) Container(height: 1, margin: EdgeInsets.only(left: inset), color: MuColors.line),
+              c,
+            ],
           ],
+        ),
+      );
+}
+
+/// A card of its own: a heading and what belongs to it.
+class MuCard extends StatelessWidget {
+  const MuCard({super.key, required this.header, required this.child, this.margin});
+  final Widget header, child;
+  final EdgeInsets? margin;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: double.infinity,
+        margin: margin,
+        padding: const EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x1, MuSpace.x4, MuSpace.x4),
+        decoration: muSurface(MuLevel.raised),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ConstrainedBox(constraints: const BoxConstraints(minHeight: 40), child: Align(alignment: Alignment.centerLeft, heightFactor: 1, child: header)),
+            child,
+          ],
+        ),
+      );
+}
+
+/// One of a few choices, side by side; the chosen one is lifted. [spoken] names it for a screen reader.
+class MuSegmented<T> extends StatelessWidget {
+  const MuSegmented({super.key, required this.options, required this.value, required this.onChanged, required this.spoken});
+  final List<(T, String)> options;
+  final T value;
+  final ValueChanged<T>? onChanged;
+  final String Function(String label) spoken;
+
+  static Color get lifted => MuColors.isLight ? MuColors.bg0 : MuColors.lineStrong;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(2),
+        decoration: BoxDecoration(color: MuColors.bg2, borderRadius: MuRadius.rMd),
+        child: Row(
+          children: [
+            for (final (v, label) in options)
+              Expanded(
+                child: Pressable(
+                  radius: MuRadius.md - 2,
+                  selected: v == value,
+                  semanticLabel: spoken(label),
+                  onTap: onChanged == null ? null : () => onChanged!(v),
+                  child: AnimatedContainer(
+                    duration: MuMotion.d(context, MuMotion.fast),
+                    width: double.infinity,
+                    height: 48,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: MuSpace.x1),
+                    decoration: BoxDecoration(
+                      color: v == value ? lifted : lifted.withValues(alpha: 0),
+                      borderRadius: BorderRadius.circular(MuRadius.md - 2),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(label, maxLines: 1, style: MuText.label.copyWith(color: v == value ? MuColors.ink1 : MuColors.ink2, fontWeight: v == value ? FontWeight.w600 : null)),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      );
+}
+
+/// A page with nothing on it yet: what it is for, in one or two lines, and what to do.
+class MuEmpty extends StatelessWidget {
+  const MuEmpty({super.key, required this.icon, required this.title, this.text = '', this.action});
+  final IconData icon;
+  final String title, text;
+  final (String, VoidCallback?)? action;
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(MuSpace.x8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(color: MuColors.bg2, shape: BoxShape.circle),
+                child: Icon(icon, size: MuIcon.lg, color: MuColors.ink2),
+              ),
+              const SizedBox(height: MuSpace.x4),
+              Text(title, textAlign: TextAlign.center, style: MuText.headline),
+              if (text.isNotEmpty) ...[
+                const SizedBox(height: MuSpace.x1),
+                Text(text, textAlign: TextAlign.center, style: MuText.bodySmall),
+              ],
+              if (action != null) ...[
+                const SizedBox(height: MuSpace.x5),
+                MuButton(label: action!.$1, onPressed: action!.$2),
+              ],
+            ],
+          ),
         ),
       );
 }
@@ -436,47 +539,63 @@ Future<bool> confirmDialog(
   return r ?? false;
 }
 
-/// A full-width toggle row (the whole row is the 48 dp+ tap target).
+/// A full-width toggle row (the whole row is the tap target): a title and at most one short sentence.
 class SwitchRow extends StatelessWidget {
-  const SwitchRow({super.key, this.icon, required this.title, required this.subtitle, required this.value, required this.onChanged});
+  const SwitchRow({super.key, this.icon, required this.title, this.subtitle = '', required this.value, required this.onChanged});
   final IconData? icon;
   final String title, subtitle;
   final bool value;
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) {
-    return Pressable(
-      radius: MuRadius.sm,
-      toggled: value,
-      semanticLabel: '$title. $subtitle',
-      onTap: onChanged == null ? null : () => onChanged!(!value),
-      child: Container(
+  Widget build(BuildContext context) => Pressable(
+        radius: 0,
+        minSize: const Size(48, 56),
+        toggled: value,
+        semanticLabel: subtitle.isEmpty ? title : '$title. $subtitle',
+        onTap: onChanged == null ? null : () => onChanged!(!value),
+        child: MuRow(
+          icon: icon,
+          title: title,
+          subtitle: subtitle,
+          trailing: IgnorePointer(
+            child: ExcludeSemantics(child: Switch(value: value, onChanged: (_) {})),
+          ),
+        ),
+      );
+}
+
+/// The one row layout of settings and lists: icon, title, a caption, something at the end.
+class MuRow extends StatelessWidget {
+  const MuRow({super.key, this.icon, this.iconColor, this.leading, required this.title, this.titleColor, this.subtitle = '', this.trailing});
+  final IconData? icon;
+  final Color? iconColor, titleColor;
+  final Widget? leading, trailing;
+  final String title, subtitle;
+
+  @override
+  Widget build(BuildContext context) => Container(
         width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: MuSpace.x2),
+        constraints: const BoxConstraints(minHeight: 56),
+        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x2),
         child: Row(
           children: [
-            if (icon != null) ...[Icon(icon, size: 20, color: MuColors.ink1), const SizedBox(width: MuSpace.x3)],
+            if (leading != null || icon != null) ...[
+              leading ?? Icon(icon, size: MuIcon.md, color: iconColor ?? MuColors.ink2),
+              const SizedBox(width: MuSpace.x3),
+            ],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text(title, style: icon == null ? MuText.label : MuText.body),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: MuText.caption),
+                  Text(title, style: MuText.body.copyWith(height: 1.3, color: titleColor)),
+                  if (subtitle.isNotEmpty) ...[const SizedBox(height: 2), Text(subtitle, style: MuText.caption)],
                 ],
               ),
             ),
-            const SizedBox(width: MuSpace.x3),
-            IgnorePointer(
-              child: ExcludeSemantics(
-                // The theme's cream switch (pink is reserved for "needs you" / live).
-                child: Switch(value: value, onChanged: (_) {}),
-              ),
-            ),
+            if (trailing != null) ...[const SizedBox(width: MuSpace.x3), trailing!],
           ],
         ),
-      ),
-    );
-  }
+      );
 }

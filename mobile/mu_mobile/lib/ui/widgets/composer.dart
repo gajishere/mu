@@ -336,7 +336,7 @@ class ComposerState extends State<Composer> {
             : running
                 ? 'Add a follow-up'
                 : 'Message ${core.connection.host.isEmpty ? 'mu' : core.connection.host}';
-        final disabledWhy = !connected ? 'You can write now and send it when the desktop is back.' : null;
+        final disabledWhy = !connected ? 'You can write now and send it later.' : null;
         final used = _bytes;
         final reviewing = h.reviewing && !running && core.store.caps.value.runActions;
         final showConfirm = _confirmStop && (running || reviewing);
@@ -366,11 +366,22 @@ class ComposerState extends State<Composer> {
         final stoppable = running || reviewing;
         final buttons = [
           if (stoppable) ...[
-            MuIconButton(
-              icon: Icons.stop_rounded,
-              label: reviewing ? 'Stop the review' : 'Stop the run',
-              color: MuColors.danger,
-              onPressed: connected ? () => setState(() => _confirmStop = true) : null,
+            Pressable(
+              radius: 24,
+              semanticLabel: reviewing ? 'Stop the review' : 'Stop the run',
+              onTap: connected ? () => setState(() => _confirmStop = true) : null,
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: Center(
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(color: MuColors.danger, shape: BoxShape.circle),
+                    child: Icon(Icons.stop_rounded, size: MuIcon.lg, color: MuColors.onDanger),
+                  ),
+                ),
+              ),
             ),
             // Stop and Send never sit next to each other: a stray thumb must not end the run.
             const SizedBox(width: MuSpace.x4),
@@ -401,7 +412,7 @@ class ComposerState extends State<Composer> {
                     children: [
                       Padding(
                         padding: const EdgeInsets.only(top: 1),
-                        child: Icon(Icons.cloud_off_rounded, size: 16, color: MuColors.warn),
+                        child: Icon(Icons.cloud_off_rounded, size: MuIcon.sm, color: MuColors.warn),
                       ),
                       const SizedBox(width: MuSpace.x2),
                       Expanded(child: Text(disabledWhy, style: MuText.caption.copyWith(color: MuColors.warn))),
@@ -467,7 +478,7 @@ class ComposerState extends State<Composer> {
                 child: AnimatedContainer(
                   duration: MuMotion.d(context, MuMotion.base),
                   curve: kSettle,
-                  decoration: muSurface(MuLevel.raised, radius: MuRadius.xl + 2, fill: MuColors.bg1, border: open ? MuColors.lineStrong : MuColors.line),
+                  decoration: muSurface(MuLevel.raised, radius: MuRadius.xl + 2, border: open ? MuColors.lineStrong : MuColors.line),
                   clipBehavior: Clip.antiAlias,
                   child: Stack(
                     children: [
@@ -542,7 +553,7 @@ class ComposerState extends State<Composer> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ProviderMark(provider: '', model: n.model, size: 14),
+            ProviderMark(provider: n.provider, model: n.model, size: MuIcon.sm),
             const SizedBox(width: 6),
             Flexible(
               child: Text.rich(
@@ -577,12 +588,12 @@ class ComposerState extends State<Composer> {
               child: Center(
                 child: AnimatedContainer(
                   duration: MuMotion.d(context, MuMotion.fast),
-                  width: 34,
-                  height: 34,
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(shape: BoxShape.circle, color: can ? MuColors.primary : MuColors.bg3),
                   child: _sending
                       ? Padding(padding: const EdgeInsets.all(9), child: CircularProgressIndicator(strokeWidth: 2, color: MuColors.ink1))
-                      : Icon(Icons.arrow_upward_rounded, size: 18, color: can ? MuColors.onPrimary : MuColors.ink3),
+                      : Icon(Icons.arrow_upward_rounded, size: MuIcon.md, color: can ? MuColors.onPrimary : MuColors.ink3),
                 ),
               ),
             ),
@@ -665,7 +676,7 @@ class _ErrorLine extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Icon(Icons.error_outline_rounded, size: 16, color: MuColors.danger),
+            Icon(Icons.error_outline_rounded, size: MuIcon.sm, color: MuColors.danger),
             const SizedBox(width: MuSpace.x2),
             Expanded(
               child: Padding(
@@ -701,7 +712,7 @@ class _AttachChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(a.isImage ? Icons.image_outlined : Icons.insert_drive_file_outlined, size: 16, color: MuColors.ink2),
+          Icon(a.isImage ? Icons.image_outlined : Icons.insert_drive_file_outlined, size: MuIcon.sm, color: MuColors.ink2),
           const SizedBox(width: 6),
           Flexible(
             child: Text('${a.name}  ${fmtBytes(a.bytes.length)}', style: MuText.caption.copyWith(color: MuColors.ink1), maxLines: 1, overflow: TextOverflow.ellipsis),

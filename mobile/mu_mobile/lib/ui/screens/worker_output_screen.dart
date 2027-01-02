@@ -201,7 +201,7 @@ class _WorkerOutputScreenState extends State<WorkerOutputScreen> {
                         if (f == null && _truncated)
                           _Banner(
                             icon: Icons.content_cut_rounded,
-                            text: 'Long output: showing only the last part (up to 48 KB).',
+                            text: 'Long output: only the last part is shown.',
                             color: MuColors.ink3,
                           ),
                         if (f == null && shown.isEmpty)
@@ -247,7 +247,7 @@ class _Banner extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 18, color: color),
+          Icon(icon, size: MuIcon.md, color: color),
           const SizedBox(width: MuSpace.x2),
           Expanded(child: Text(text, style: MuText.bodySmall)),
           if (action != null) MuButton(label: action!.$1, kind: MuButtonKind.ghost, onPressed: action!.$2),

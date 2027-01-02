@@ -120,24 +120,17 @@ class _Body extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _Elapsed(timeline: timeline, liveMs: liveMs, paused: paused),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: MuSpace.x1),
+          child: _Elapsed(timeline: timeline, liveMs: liveMs, paused: paused),
+        ),
         const SizedBox(height: MuSpace.x3),
         TimelineView(timeline: timeline, liveMs: liveMs),
         if (tools.isNotEmpty) ...[
           const SizedBox(height: MuSpace.x5),
-          SectionLabel('Steps (${tools.length})'),
+          Padding(padding: const EdgeInsets.only(left: MuSpace.x1), child: SectionLabel('Steps (${tools.length})')),
           const SizedBox(height: MuSpace.x2),
-          MuCard(
-            padding: EdgeInsets.zero,
-            child: Column(
-              children: [
-                for (final (i, t) in tools.take(shown).indexed) ...[
-                  if (i > 0) Container(height: 1, color: MuColors.line),
-                  _ToolRow(tool: t, track: _trackName(timeline, t.track)),
-                ],
-              ],
-            ),
-          ),
+          MuGroup(children: [for (final t in tools.take(shown)) _ToolRow(tool: t, track: _trackName(timeline, t.track))]),
         ],
         if (hidden > 0 || (showAll && tools.length > collapsed))
           Align(
@@ -194,8 +187,8 @@ class _ToolRow extends StatelessWidget {
       container: true,
       label: '${tool.verb} ${tool.target}, ${running ? 'running' : fmtSplit(dur!)}${track.isEmpty ? '' : ', $track'}',
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
-        constraints: const BoxConstraints(minHeight: 44),
+        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x2),
+        constraints: const BoxConstraints(minHeight: 48),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
@@ -208,7 +201,7 @@ class _ToolRow extends StatelessWidget {
                       children: [
                         TextSpan(text: tool.verb, style: MuText.label),
                         if (tool.target.isNotEmpty)
-                          TextSpan(text: '  ${tool.target}', style: MuText.mono.copyWith(fontSize: 12.5, color: MuColors.ink2)),
+                          TextSpan(text: '  ${tool.target}', style: MuText.monoSmall),
                       ],
                     ),
                     maxLines: 2,

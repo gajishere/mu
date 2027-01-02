@@ -266,9 +266,12 @@ class MuSheetHeader extends StatelessWidget {
 
 /// A sheet as tall as its content, up to the screen. [child] scrolls; [footer] stays below it.
 class MuSheet extends StatelessWidget {
-  const MuSheet({super.key, required this.title, required this.child, this.footer});
+  const MuSheet({super.key, required this.title, required this.child, this.footer, this.pinned});
   final String title;
   final Widget child;
+
+  /// Between the title and what scrolls.
+  final Widget? pinned;
   final Widget? footer;
 
   @override
@@ -279,6 +282,7 @@ class MuSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             MuSheetHeader(title),
+            if (pinned != null) pinned!,
             Flexible(
               child: SingleChildScrollView(
                 padding: EdgeInsets.only(bottom: footer == null ? MuSpace.x3 + MediaQuery.viewPaddingOf(context).bottom : 0),
@@ -292,7 +296,8 @@ class MuSheet extends StatelessWidget {
               ),
             ),
             if (footer != null)
-              Padding(
+              Container(
+                decoration: BoxDecoration(border: Border(top: BorderSide(color: MuColors.line))),
                 padding: EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x3, MuSpace.x4, MuSpace.x4 + MediaQuery.viewPaddingOf(context).bottom),
                 child: footer,
               ),

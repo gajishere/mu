@@ -104,6 +104,11 @@
     ],
     "models": [
       {
+        "id": "mu-agent",
+        "name": "mu Agent",
+        "provider": "mu"
+      },
+      {
         "id": "opus",
         "name": "Claude Opus 5.6",
         "provider": "claude"
@@ -386,6 +391,7 @@
           {
             "effort": "High",
             "model": "Claude Opus 5.6",
+            "provider": "claude",
             "role": "Lead",
             "sandbox": "main",
             "trigger": "entry"
@@ -393,6 +399,7 @@
           {
             "effort": "Med",
             "model": "Claude Sonnet 5.6",
+            "provider": "claude",
             "role": "Worker",
             "sandbox": "worktree",
             "trigger": "on delegate"
@@ -400,6 +407,7 @@
           {
             "effort": "High",
             "model": "GPT-6.2 Sol",
+            "provider": "codex",
             "role": "Reviewer",
             "sandbox": "read-only",
             "trigger": "auto on diff"
@@ -544,6 +552,20 @@
   "set_plan_mode_ok": {
     "ok": true,
     "plan_mode": true
+  },
+  "set_stage_model_mu_agent_lead_only": {
+    "error": "mu_agent_lead_only",
+    "ok": false
+  },
+  "set_stage_model_mu_agent_ok": {
+    "effort": "high",
+    "model": {
+      "id": "mu-agent",
+      "name": "mu Agent",
+      "provider": "mu"
+    },
+    "ok": true,
+    "stage": 0
   },
   "set_stage_model_ok": {
     "effort": "high",

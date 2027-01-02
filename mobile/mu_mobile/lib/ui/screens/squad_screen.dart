@@ -7,6 +7,7 @@ import '../squad_logic.dart';
 import '../theme.dart';
 import '../ui_clock.dart';
 import '../widgets/activity_section.dart';
+import '../widgets/common.dart';
 import '../widgets/tab_gate.dart';
 import '../widgets/worker_card.dart';
 
@@ -41,10 +42,10 @@ class _SquadScreenState extends State<SquadScreen> {
         final base = squadSubtitle(items);
         if (items.isEmpty && !hasTimeline) return const _Empty();
         return ListView(
-          padding: EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x4, MuSpace.x4, MuSpace.x6 + MediaQuery.viewPaddingOf(context).bottom),
+          padding: EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x3, MuSpace.x3, MuSpace.x6 + MediaQuery.viewPaddingOf(context).bottom),
           children: [
             if (items.isNotEmpty) ...[
-              Text(clock.paused ? '$base  ·  paused, offline' : '$base', style: MuText.bodySmall),
+              Padding(padding: const EdgeInsets.only(left: MuSpace.x1), child: Text(clock.paused ? '$base  ·  paused, offline' : '$base', style: MuText.overline)),
               const SizedBox(height: MuSpace.x3),
             ] else ...[
               Text('No workers in this run. The lead did it alone.', style: MuText.bodySmall),
@@ -97,27 +98,9 @@ class _Empty extends StatelessWidget {
   const _Empty();
 
   @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(MuSpace.x8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'No workers yet.',
-              textAlign: TextAlign.center,
-              style: MuText.body,
-            ),
-            const SizedBox(height: MuSpace.x2),
-            Text(
-              'When the lead hands out work, each worker and the timeline of the run show up here.',
-              textAlign: TextAlign.center,
-              style: MuText.caption,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => const MuEmpty(
+        icon: Icons.groups_outlined,
+        title: 'No workers yet',
+        text: 'They show up when the lead hands out work.',
+      );
 }

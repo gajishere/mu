@@ -6,6 +6,7 @@ import 'package:mu_mobile/protocol/protocol.dart';
 import 'package:mu_mobile/ui/material.dart';
 import 'package:mu_mobile/ui/squad_logic.dart';
 import 'package:mu_mobile/ui/widgets/timeline.dart';
+import 'package:mu_mobile/ui/widgets/worker_card.dart';
 
 void paintAll(ActivityTimeline t, {ValueListenable<int>? now}) {
   for (final size in const [Size(320, 16), Size(0, 0), Size(1, 16), Size(400, 0)]) {
@@ -20,6 +21,13 @@ void paintAll(ActivityTimeline t, {ValueListenable<int>? now}) {
 }
 
 void main() {
+  test('a task loses the role the card already names, and nothing else', () {
+    expect(taskText('Coder: update the page', 'Coder'), 'Update the page');
+    expect(taskText('Coder:', 'Coder'), 'Coder:');
+    expect(taskText('Fix: the page', 'Coder'), 'Fix: the page');
+    expect(taskText('Update', ''), 'Update');
+  });
+
   group('timeline painters never throw', () {
     test('empty timeline', () => paintAll(const ActivityTimeline()));
 

@@ -1,3 +1,4 @@
+import 'package:mu_mobile/ui/widgets/queue_strip.dart';
 import 'package:mu_mobile/ui/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mu_mobile/protocol/protocol.dart';
@@ -19,7 +20,7 @@ void main() {
       {'id': 'q1', 'text': 'old words', 'attachments': 0, 'truncated': false},
     ];
     await rig.connect(t, snap);
-    await t.tap(find.textContaining('1 message waiting'));
+    await t.tap(find.byType(QueueLine));
     await settle(t);
     await t.tap(find.byIcon(Icons.edit_outlined));
     await settle(t);

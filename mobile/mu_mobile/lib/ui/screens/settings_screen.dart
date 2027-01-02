@@ -35,236 +35,132 @@ class SettingsScreen extends StatelessWidget {
             const MuTopBar(title: 'Settings', back: true),
             Expanded(
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x2, MuSpace.x4, MuSpace.x8),
+                padding: const EdgeInsets.fromLTRB(MuSpace.x3, 0, MuSpace.x3, MuSpace.x8),
                 children: [
-                  const SectionLabel('Background'),
-                  const SizedBox(height: MuSpace.x2),
+                  const _Head('Notifications', first: true),
                   if (notif.supported)
-                    _Card(top: MuSpace.x2,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          ValueListenableBuilder<bool>(
-                            valueListenable: notif.stayConnected,
-                            builder: (context, on, _) => SwitchRow(
-                              title: 'Stay connected in background',
-                              subtitle:
-                                  'Keeps the link to your desktop alive while the phone is locked or you use other apps, so approvals and questions reach you at once. Swiping mu away stops it.',
-                              value: on,
-                              onChanged: (v) async {
-                                final ok = await notif.setStayConnected(v);
-                                if (!ok && v && context.mounted) {
-                                  showMuSnack(
-                                    context,
-                                    notif.permissionDenied.value
-                                        ? 'Notifications are blocked. Allow them for mu in Android Settings.'
-                                        : 'Could not start the background connection.',
-                                    error: true,
-                                  );
-                                }
-                              },
-                            ),
-                          ),
-                          ValueListenableBuilder<bool>(
-                            valueListenable: notif.stayConnected,
-                            builder: (context, on, _) => Padding(
-                              padding: const EdgeInsets.only(top: MuSpace.x2),
-                              child: Text(
-                                on
-                                    ? 'A persistent notification shows while this is on (Android requires it). It uses a little battery.'
-                                    : 'Turning it on asks for notification permission and shows a persistent notification. It uses a little battery.',
-                                style: MuText.caption,
+                    ListenableBuilder(
+                      listenable: Listenable.merge([notif.stayConnected, notif.permissionState, notif.stayStatus, notif.notifyApprovals, notif.notifyFinished]),
+                      builder: (context, _) {
+                        final stay = notif.stayConnected.value;
+                        final trouble = switch (notif.permissionState.value) {
+                          NotifPermission.denied => 'Notifications are blocked. Turn Stay connected on to be asked again.',
+                          NotifPermission.permanentlyDenied => 'Notifications are blocked. Allow them for mu in Android Settings.',
+                          _ => switch (notif.stayStatus.value) {
+                              StayStatus.pausedByAndroid => 'Android paused the link. It resumes when you open mu.',
+                              StayStatus.gaveUpOffline => 'Stopped after 30 minutes offline.',
+                              _ => '',
+                            },
+                        };
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            MuGroup(children: [
+                              SwitchRow(
+                                title: 'Stay connected',
+                                subtitle: 'Alerts you while the phone is locked.',
+                                value: stay,
+                                onChanged: (v) async {
+                                  final ok = await notif.setStayConnected(v);
+                                  if (!ok && v && context.mounted) {
+                                    showMuSnack(
+                                      context,
+                                      notif.permissionDenied.value
+                                          ? 'Notifications are blocked. Allow them for mu in Android Settings.'
+                                          : 'Could not start the background connection.',
+                                      error: true,
+                                    );
+                                  }
+                                },
                               ),
+                              SwitchRow(
+                                title: 'Approvals and questions',
+                                value: notif.notifyApprovals.value,
+                                onChanged: (v) async {
+                                  await notif.setNotifyApprovals(v);
+                                  if (v) await notif.ensurePermission();
+                                },
+                              ),
+                              SwitchRow(
+                                title: 'Run finished or failed',
+                                value: notif.notifyFinished.value,
+                                onChanged: (v) async {
+                                  await notif.setNotifyFinished(v);
+                                  if (v) await notif.ensurePermission();
+                                },
+                              ),
+                              Pressable(
+                                radius: 0,
+                                semanticLabel: 'Send test notification',
+                                onTap: () async {
+                                  final ok = await notif.sendTest();
+                                  if (context.mounted) {
+                                    showMuSnack(context, ok ? 'Test notification sent.' : 'Could not show it. Check the notification permission.', error: !ok);
+                                  }
+                                },
+                                child: MuRow(title: 'Send test notification', trailing: Icon(Icons.chevron_right_rounded, size: MuIcon.md, color: MuColors.ink3)),
+                              ),
+                            ]),
+                            _Note(
+                              trouble.isNotEmpty
+                                  ? trouble
+                                  : stay
+                                      ? 'Android shows a permanent notification. Swiping mu away stops it.'
+                                      : 'With Stay connected off, alerts stop soon after you leave mu.',
+                              warn: trouble.isNotEmpty,
                             ),
-                          ),
-                          ValueListenableBuilder<NotifPermission>(
-                            valueListenable: notif.permissionState,
-                            builder: (_, p, __) => switch (p) {
-                              NotifPermission.denied => const _Note(
-                                  'Notifications are blocked for mu. Without them the background link and alerts cannot work. '
-                                  'Turn the switch on to be asked again.',
-                                ),
-                              NotifPermission.permanentlyDenied => const _Note(
-                                  'Notifications are blocked for mu. Android will not ask again: open Android Settings, '
-                                  'Apps, mu, Notifications and allow them there.',
-                                ),
-                              _ => const SizedBox.shrink(),
-                            },
-                          ),
-                          ValueListenableBuilder<StayStatus>(
-                            valueListenable: notif.stayStatus,
-                            builder: (_, s, __) => switch (s) {
-                              StayStatus.pausedByAndroid => const _Note(
-                                  'Android paused the background link (daily limit). It resumes when you open mu.',
-                                ),
-                              StayStatus.gaveUpOffline => const _Note('Stopped after 30 minutes offline.'),
-                              _ => const SizedBox.shrink(),
-                            },
-                          ),
-                        ],
-                      ),
+                          ],
+                        );
+                      },
                     )
                   else
-                    _Card(
-                      child: Text(
-                        'Background connection and notifications are available in the Android app.',
-                        style: MuText.bodySmall,
-                      ),
-                    ),
-                  if (notif.supported) ...[
-                    const SizedBox(height: MuSpace.x5),
-                    const SectionLabel('Notify me about'),
-                    const SizedBox(height: MuSpace.x2),
-                    _Card(top: MuSpace.x2,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          ValueListenableBuilder<bool>(
-                            valueListenable: notif.notifyApprovals,
-                            builder: (_, on, __) => SwitchRow(
-                              title: 'Approvals and questions',
-                              subtitle: 'When the desktop needs your approval or an answer.',
-                              value: on,
-                              onChanged: (v) async {
-                                await notif.setNotifyApprovals(v);
-                                if (v) await notif.ensurePermission();
-                              },
-                            ),
-                          ),
-                          const _Divider(),
-                          ValueListenableBuilder<bool>(
-                            valueListenable: notif.notifyFinished,
-                            builder: (_, on, __) => SwitchRow(
-                              title: 'Run finished or failed',
-                              subtitle: 'When a run completes or stops with an error.',
-                              value: on,
-                              onChanged: (v) async {
-                                await notif.setNotifyFinished(v);
-                                if (v) await notif.ensurePermission();
-                              },
-                            ),
-                          ),
-                          const _Divider(),
-                          Pressable(
-                            radius: MuRadius.sm,
-                            semanticLabel: 'Send test notification',
-                            onTap: () async {
-                              final ok = await notif.sendTest();
-                              if (context.mounted) {
-                                showMuSnack(
-                                  context,
-                                  ok ? 'Test notification sent.' : 'Could not show it. Check the notification permission.',
-                                  error: !ok,
-                                );
-                              }
-                            },
-                            child: Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.symmetric(vertical: MuSpace.x3),
-                              child: Row(
-                                children: [
-                                  Icon(Icons.notifications_active_outlined, size: 20, color: MuColors.ink2),
-                                  const SizedBox(width: MuSpace.x3),
-                                  Expanded(child: Text('Send test notification', style: MuText.label)),
-                                  Icon(Icons.chevron_right_rounded, size: 20, color: MuColors.ink3),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Text(
-                            'They only appear while mu is in the background. Turn on "Stay connected" above, or Android soon pauses the link and they stop arriving.',
-                            style: MuText.caption,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: MuSpace.x5),
-                  const SectionLabel('Approvals'),
-                  const SizedBox(height: MuSpace.x2),
+                    const MuGroup(children: [MuRow(title: 'Only in the Android app', icon: Icons.notifications_off_outlined)]),
+                  const _Head('Approvals'),
                   ListenableBuilder(
                     listenable: Listenable.merge([store.header, store.caps]),
                     builder: (context, _) => _ApprovalsCard(store: store),
                   ),
-                  const SizedBox(height: MuSpace.x5),
-                  const SectionLabel('Appearance'),
-                  const SizedBox(height: MuSpace.x2),
+                  const _Head('Appearance'),
                   ValueListenableBuilder<Brightness?>(
                     valueListenable: core.appearance,
-                    builder: (_, b, __) => SegmentedButton<Brightness?>(
-                      showSelectedIcon: false,
-                      segments: const [
-                        ButtonSegment(value: null, label: Text('System')),
-                        ButtonSegment(value: Brightness.light, label: Text('Light')),
-                        ButtonSegment(value: Brightness.dark, label: Text('Dark')),
-                      ],
-                      selected: {b},
-                      onSelectionChanged: (v) => core.setAppearance(v.first),
+                    builder: (_, b, __) => MuSegmented<Brightness?>(
+                      options: const [(null, 'System'), (Brightness.light, 'Light'), (Brightness.dark, 'Dark')],
+                      value: b,
+                      spoken: (l) => l,
+                      onChanged: core.setAppearance,
                     ),
                   ),
-                  const SizedBox(height: MuSpace.x5),
-                  const SectionLabel('Desktop'),
-                  const SizedBox(height: MuSpace.x2),
+                  const _Head('Desktop'),
                   ListenableBuilder(
                     listenable: Listenable.merge([conn, store.caps]),
                     builder: (context, _) {
                       final caps = store.caps.value;
-                      return _Card(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _Kv('Name', conn.host.isEmpty ? 'Unknown' : conn.host),
-                            _Kv('Status', _stateWord(conn.state)),
-                            _Kv('This phone', conn.deviceName),
-                            _Kv('Protocol', caps.isLegacy ? 'Legacy (older desktop)' : 'v${caps.proto}'),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: MuSpace.x5),
-                  const SectionLabel('About'),
-                  const SizedBox(height: MuSpace.x2),
-                  _Card(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const _Kv('mu Mobile', 'Version $kAppVersion'),
-                          const SizedBox(height: MuSpace.x2),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Padding(
-                                padding: const EdgeInsets.only(top: 2),
-                                child: Icon(Icons.lock_outline_rounded, size: 16, color: MuColors.ok),
-                              ),
-                              const SizedBox(width: MuSpace.x2),
-                              Expanded(
-                                child: Text(
-                                  'The connection is end-to-end encrypted over iroh. Only this phone and your desktop can read it.',
-                                  style: MuText.bodySmall,
-                                ),
-                              ),
-                            ],
+                      return MuGroup(children: [
+                        _Kv('Name', conn.host.isEmpty ? 'Unknown' : conn.host),
+                        _Kv('Status', _stateWord(conn.state)),
+                        _Kv('This phone', conn.deviceName),
+                        _Kv('Protocol', caps.isLegacy ? 'Older desktop' : 'v${caps.proto}'),
+                        Pressable(
+                          radius: 0,
+                          semanticLabel: 'Forget this desktop',
+                          onTap: () async {
+                            final done = await confirmForgetDesktop(context);
+                            if (done && context.mounted) Navigator.of(context).maybePop();
+                          },
+                          child: MuRow(
+                            title: 'Forget this desktop',
+                            titleColor: MuColors.danger,
+                            trailing: Icon(Icons.delete_outline_rounded, size: MuIcon.md, color: MuColors.danger),
                           ),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: MuSpace.x6),
-                  MuButton(
-                    label: 'Forget this desktop',
-                    icon: Icons.delete_outline_rounded,
-                    kind: MuButtonKind.dangerSoft,
-                    expand: true,
-                    onPressed: () async {
-                      final done = await confirmForgetDesktop(context);
-                      if (done && context.mounted) Navigator.of(context).maybePop();
+                        ),
+                      ]);
                     },
                   ),
-                  Padding(
-                    padding: const EdgeInsets.only(top: MuSpace.x2),
-                    child: Text("You'll need to scan a new QR code.", style: MuText.caption, textAlign: TextAlign.center),
-                  ),
+                  const _Head('About'),
+                  MuGroup(children: [
+                    const _Kv('mu Mobile', 'Version $kAppVersion'),
+                    MuRow(icon: Icons.lock_outline_rounded, iconColor: MuColors.ok, title: 'End-to-end encrypted', subtitle: 'Only this phone and your desktop can read it.'),
+                  ]),
                 ],
               ),
             ),
@@ -295,109 +191,76 @@ class _ApprovalsCard extends StatelessWidget {
     final Caps caps = store.caps.value;
     final canTurnOn = store.supports('set_bypass');
     final known = caps.bypass || off;
-    return _Card(
+    return MuGroup(
       border: off ? MuColors.dangerLine : null,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Icon(off ? Icons.shield_outlined : Icons.verified_user_outlined, size: 20, color: off ? MuColors.danger : MuColors.ok),
-              const SizedBox(width: MuSpace.x2),
-              Expanded(
-                child: Text(
-                  known ? (off ? 'Approvals are off' : 'Approvals are on') : 'Approvals status unknown',
-                  style: MuText.label.copyWith(color: off ? MuColors.danger : MuColors.ink1),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: MuSpace.x2),
-          Text(
-            off
-                ? 'The desktop runs commands without asking you first.'
-                : (caps.bypass
-                    ? 'The desktop asks before it runs commands.'
-                    : 'This desktop version does not report its approval setting.'),
-            style: MuText.bodySmall,
-          ),
-          const SizedBox(height: MuSpace.x2),
-          Text(
-            'Approvals can only be switched off from an approval request, after a confirmation. You can switch them back on here at any time.',
-            style: MuText.caption,
-          ),
-          if (off && canTurnOn)
-            Padding(
-              padding: const EdgeInsets.only(top: MuSpace.x3),
-              child: MuButton(
-                label: 'Turn approvals on',
-                kind: MuButtonKind.primary,
-                expand: true,
-                onPressed: () => turnBypassOff(context),
-              ),
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            MuRow(
+              icon: off ? Icons.gpp_maybe_outlined : Icons.verified_user_outlined,
+              iconColor: off ? MuColors.danger : MuColors.ok,
+              title: known ? (off ? 'Approvals are off' : 'Approvals are on') : 'Approvals status unknown',
+              titleColor: off ? MuColors.danger : null,
+              subtitle: off
+                  ? 'The desktop runs commands without asking you.'
+                  : (caps.bypass ? 'The desktop asks before it runs commands.' : 'This desktop does not report it.'),
             ),
-        ],
-      ),
+            if (off && canTurnOn)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x1, MuSpace.x4, MuSpace.x4),
+                child: MuButton(label: 'Turn approvals on', kind: MuButtonKind.primary, expand: true, onPressed: () => turnBypassOff(context)),
+              ),
+          ],
+        ),
+      ],
     );
   }
 }
 
-class _Card extends StatelessWidget {
-  const _Card({required this.child, this.border, this.top = MuSpace.x4});
-  final Widget child;
-  final Color? border;
-
-  /// Smaller above a [SwitchRow], which brings its own.
-  final double top;
+class _Head extends StatelessWidget {
+  const _Head(this.text, {this.first = false});
+  final String text;
+  final bool first;
 
   @override
-  Widget build(BuildContext context) => Container(
-        width: double.infinity,
-        padding: EdgeInsets.fromLTRB(MuSpace.x4, top, MuSpace.x4, MuSpace.x4),
-        decoration: muSurface(MuLevel.raised, border: border),
-        child: child,
-      );
+  Widget build(BuildContext context) =>
+      Padding(padding: EdgeInsets.fromLTRB(MuSpace.x1, first ? MuSpace.x2 : MuSpace.x6, 0, MuSpace.x2), child: SectionLabel(text));
 }
 
-/// A small explanation line under a setting (warn tone).
+/// The one line below a group: what to know, or ([warn]) what is wrong.
 class _Note extends StatelessWidget {
-  const _Note(this.text);
+  const _Note(this.text, {required this.warn});
   final String text;
+  final bool warn;
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: MuSpace.x2),
-        child: Semantics(liveRegion: true, child: Text(text, style: MuText.caption.copyWith(color: MuColors.warn))),
+        padding: const EdgeInsets.fromLTRB(MuSpace.x1, MuSpace.x2, MuSpace.x1, 0),
+        child: Semantics(liveRegion: warn, child: Text(text, style: MuText.caption.copyWith(color: warn ? MuColors.warn : null))),
       );
 }
 
-class _Divider extends StatelessWidget {
-  const _Divider();
-  @override
-  Widget build(BuildContext context) => Container(height: 1, color: MuColors.line);
-}
-
+/// A fact: its name on the left, its value at the end, or below it when the text is large.
 class _Kv extends StatelessWidget {
   const _Kv(this.k, this.v);
   final String k, v;
 
   @override
   Widget build(BuildContext context) {
-    final value = Text(v, style: MuText.bodySmall.copyWith(color: MuColors.ink1));
-    // At large text sizes (or a narrow card) the key goes above the value instead of squeezing it: no broken words.
-    final stacked = MediaQuery.textScalerOf(context).scale(12) > 12 * 1.25;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
+    final value = Text(v, style: MuText.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis);
+    final stacked = MediaQuery.textScalerOf(context).scale(12) > 12 * 1.35;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 48),
+      padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x2),
+      alignment: Alignment.centerLeft,
       child: stacked
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [Text(k, style: MuText.caption), value],
-            )
+          ? Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(k, style: MuText.body), value])
           : Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                SizedBox(width: 96, child: Text(k, style: MuText.caption)),
-                Expanded(child: value),
+                Text(k, style: MuText.body.copyWith(height: 1.3)),
+                const SizedBox(width: MuSpace.x4),
+                Expanded(child: Align(alignment: Alignment.centerRight, child: value)),
               ],
             ),
     );

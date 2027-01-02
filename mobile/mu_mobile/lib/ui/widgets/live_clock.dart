@@ -122,10 +122,11 @@ class StreamCaret extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 2),
+        padding: EdgeInsets.zero,
         child: Align(
           alignment: Alignment.centerLeft,
           widthFactor: 1,
+          heightFactor: 1,
           child: Semantics(
             label: 'Reply is streaming',
             child: _Pulse(

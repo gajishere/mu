@@ -34,7 +34,7 @@ void main() {
     expect(find.text('Refactor settings page'), findsOneWidget);
     expect(find.textContaining('Claude Opus 5.6'), findsWidgets); // model chain + turn header
     expect(find.textContaining('Waiting for workers'), findsOneWidget); // the one status line, in the header
-    expect(find.text('Steps'), findsOneWidget);
+    expect(find.byType(StepsLine), findsOneWidget);
     for (final tab in ['Chat', 'Workers', 'Changes']) {
       expect(find.byTooltip(tab), findsOneWidget);
     }
@@ -46,7 +46,7 @@ void main() {
     final rig = Rig();
     await pumpApp(t, rig, textScale: 1.3);
     await rig.connect(t, fixture('snapshot_running'));
-    await t.tap(find.text('Steps')); // the checklist too
+    await t.tap(find.byType(StepsLine)); // the checklist too
     await settle(t);
     expect(find.textContaining('Run the tests'), findsOneWidget);
     expectNoException(t);
@@ -63,11 +63,11 @@ void main() {
       await pumpApp(t, rig, size: size, textScale: 1.3);
       await rig.connect(t, snap);
       final close = find.byIcon(Icons.close_rounded).hitTestable();
-      await t.tap(find.text('Steps'));
+      await t.tap(find.byType(StepsLine));
       await settle(t);
       expect(close, findsOneWidget);
       // Dragged up and scrolled far down: still there.
-      await t.drag(find.textContaining('Step number 1 ').last, const Offset(0, -400));
+      await t.drag(find.textContaining('Step number 0 ').last, const Offset(0, -400));
       await settle(t);
       await t.drag(find.byType(CustomScrollView).last, const Offset(0, -900));
       await settle(t);

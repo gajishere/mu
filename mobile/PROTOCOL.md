@@ -41,6 +41,9 @@ The snapshot is written by `serialize_remote_state_snapshot_json` in `src/ui/app
   phase_started_ms, started_ms, last_event_ms, steps, model_ms, tool_ms, recent: [{tool,arg,ok,ms}] (<=5),
   slowest: [..] (<=3)}` (activity omitted when the worker reports none). Timestamps are desktop epoch ms; the
   phone uses `server_now_ms` as the clock anchor.
+- `nodes[]` gains `provider` (`claude|codex|gemini|grok|local`, or `mu`). While mu Agent is on for the session,
+  node 0 (the lead) is sent as `model: "mu Agent"`, `provider: "mu"` plus `lead_model` (the real model's name;
+  left out otherwise).
 - prompt entries gain `id`; turn entries gain `body_truncated: bool`, `body_len`, `tokens_per_sec?`; tools gain
   nothing required here (see `tool_details` below). Turn `body` capped at 64 KB (tail kept, `body_truncated: true`). If the whole snapshot line
   would exceed 1.5 MB, drop oldest entries and set `active_session.truncated_older: true`.
@@ -77,7 +80,8 @@ New:
 - `worker_output{worker_id}` -> `{ok, text (<= 48 KB), truncated}` read-only; accepts a Subagents row id or a
   delegated bubble id
 - `entries_before{id,limit<=40}` -> `{ok, entries:[..same shape..], has_more}` read-only paging of older entries
-- `models{}` -> `{ok, models:[{id, name, provider}], efforts:[..]}` read-only catalog
+- `models{}` -> `{ok, models:[{id, name, provider}], efforts:[..]}` read-only catalog. The first entry is always
+  `{id: "mu-agent", name: "mu Agent", provider: "mu"}`.
 - `set_stage_model{stage: index, model_id, effort}` (only stage model + effort; never sandbox/trigger/bypass;
   refused while a run is active)
 Semantics:
@@ -95,8 +99,11 @@ Semantics:
   prompt, a turn id means its last occurrence), entries come oldest first,
   `limit` defaults to 40, error `entry_not_found`. `worker_output` error `worker_not_found`.
 - `set_stage_model` -> `{ok,stage,model:{id,name,provider},effort}`; errors `run_active`, `stage_not_found`,
-  `unknown_model`, `unknown_effort`. `models` ids are the catalog's CLI ids; efforts are
+  `unknown_model`, `unknown_effort`, `mu_agent_lead_only`. `models` ids are the catalog's CLI ids; efforts are
   `low|medium|high|xhigh|max`.
+- `model_id: "mu-agent"` (stage 0 only, else `mu_agent_lead_only`) switches mu Agent on for the session, keeps the
+  stage's real model and sets the effort; sent again it only sets the effort. Any other model for stage 0 switches
+  mu Agent off. Other stages and errors never change it.
 - Attachments over 25 MB total: `{ok:false,error:"Attachments exceed the 25 MB total limit"}` (nothing written).
 Changed (security):
 - `approve`: `request_id` is REQUIRED (`{ok:false,error:"request_id_required"}`).

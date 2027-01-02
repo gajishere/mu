@@ -206,6 +206,8 @@ impl MuApp {
                 if let Some(s) = self.session_by_id_mut(&id) {
                     if let Some(nodes) = nodes {
                         s.nodes = nodes;
+                        // A named setup is a choice of models, as on the desktop.
+                        (s.mu_agent, s.mu_agent_lead) = (false, None);
                     }
                     if !text("title").is_empty() {
                         s.title = text("title").to_string();
@@ -216,7 +218,10 @@ impl MuApp {
                     let params = json!({"stage": 0, "model_id": text("model"), "effort": effort});
                     let catalog = self.provider_catalog.models.clone();
                     let done = self.session_by_id_mut(&id).map(|s| remote_cmds::apply_stage_model(s, &catalog, false, &params));
-                    if done.is_none_or(|v| v["ok"] != true) {
+                    if let Some((_, Some(on))) = &done {
+                        self.set_mu_agent(&id, *on, cx);
+                    }
+                    if done.is_none_or(|(v, _)| v["ok"] != true) {
                         return json!({"error": format!("mu doesn't know the model {}.", text("model"))});
                     }
                 }

@@ -4,6 +4,7 @@ import '../core_scope.dart';
 import '../errors.dart';
 import '../material.dart';
 import '../theme.dart';
+import '../widgets/common.dart';
 import '../widgets/connection_banner.dart';
 import '../widgets/pressable.dart';
 import '../widgets/provider_mark.dart';
@@ -32,7 +33,7 @@ class ModelsScreen extends StatelessWidget {
               child: ListenableBuilder(
                 listenable: Listenable.merge([store.nodes, store.header, store.caps, store.unsupported]),
                 builder: (context, _) => ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4),
+                  padding: EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, MuSpace.x6 + MediaQuery.viewPaddingOf(context).bottom),
                   children: [_ChainCard(store: store, nodes: store.nodes.value)],
                 ),
               ),
@@ -53,32 +54,42 @@ class _ChainCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final running = store.header.value.running;
     final canChange = store.supports('set_stage_model') && store.supports('models') && store.caps.value.models;
+    if (nodes.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.only(top: MuSpace.x8),
+        child: MuEmpty(icon: Icons.tune_rounded, title: 'No models yet', text: 'They show up when the session has a setup.'),
+      );
+    }
+    Widget row(int i) => _StageRow(
+          node: nodes[i],
+          index: i,
+          onChange: canChange ? () => showStageModelSheet(context, store: store, stage: i, node: nodes[i]) : null,
+          locked: running,
+        );
+    Widget label(String text) => Padding(padding: const EdgeInsets.fromLTRB(MuSpace.x1, MuSpace.x4, 0, MuSpace.x2), child: SectionLabel(text));
     return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < nodes.length; i++) ...[
-            if (i > 0) Container(height: 1, color: MuColors.line),
-            _StageRow(
-              node: nodes[i],
-              index: i,
-              onChange: canChange ? () => showStageModelSheet(context, store: store, stage: i, node: nodes[i]) : null,
-              locked: running,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!canChange || running)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(MuSpace.x1, 0, MuSpace.x1, 0),
+            child: Row(
+              children: [
+                Icon(canChange ? Icons.lock_outline_rounded : Icons.info_outline_rounded, size: MuIcon.sm, color: MuColors.ink3),
+                const SizedBox(width: MuSpace.x2),
+                Expanded(
+                  child: Text(canChange ? 'Models can only be changed between runs.' : 'Update mu on the desktop to change models here.', style: MuText.bodySmall),
+                ),
+              ],
             ),
-          ],
-          if (canChange && running)
-            Padding(
-              padding: const EdgeInsets.only(top: MuSpace.x2),
-              child: Text(
-                'Models can only be changed between runs. Wait for the current run to finish or stop it.',
-                style: MuText.caption,
-              ),
-            ),
-          if (!canChange)
-            Padding(
-              padding: const EdgeInsets.only(top: MuSpace.x2),
-              child: Text('Changing models from the phone needs a newer mu desktop.', style: MuText.caption),
-            ),
+          ),
+        label('Talks to you'),
+        MuGroup(children: [row(0)]),
+        if (nodes.length > 1) ...[
+          label('Helps'),
+          MuGroup(inset: MuSpace.x4 + 36 + MuSpace.x3, children: [for (var i = 1; i < nodes.length; i++) row(i)]),
         ],
+      ],
     );
   }
 }
@@ -92,35 +103,50 @@ class _StageRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final detail = node.effort.isEmpty ? '' : 'Effort ${node.effort}';
-    final label = '${node.role.isEmpty ? 'Stage ${index + 1}' : node.role}: ${node.model}${node.effort.isEmpty ? '' : ', effort ${node.effort}'}';
-    final row = Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(vertical: MuSpace.x3),
+    // When it works and where, as the desktop sets it; the lead always does.
+    final detail = [
+      switch (node.trigger) {
+        '' || 'entry' => '',
+        'on delegate' => 'Gets tasks from the lead',
+        'auto on diff' => 'Reviews changes',
+        final t => '${t[0].toUpperCase()}${t.substring(1)}',
+      },
+      if (node.sandbox == 'read-only') 'read-only',
+    ].where((s) => s.isNotEmpty).join('  ·  ');
+    final label = '${node.role.isEmpty ? 'Stage ${index + 1}' : node.role}: ${node.model}${node.effort.isEmpty ? '' : ', effort ${node.effort}'}${node.leadModel.isEmpty ? '' : ', bigger work: ${node.leadModel}'}';
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x3),
       child: Row(
         children: [
-          ProviderMark(provider: '', model: node.model, size: 18),
+          Container(
+            width: 36,
+            height: 36,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: MuColors.bg2, borderRadius: MuRadius.rSm),
+            child: ProviderMark(provider: node.provider, model: node.model, size: MuIcon.md),
+          ),
           const SizedBox(width: MuSpace.x3),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(node.role.isEmpty ? 'Stage ${index + 1}' : node.role, style: MuText.caption),
-                const SizedBox(height: 2),
-                Text(node.model.isEmpty ? 'No model' : node.model, style: MuText.label, maxLines: 1, overflow: TextOverflow.ellipsis),
-                if (detail.isNotEmpty) Text(detail, style: MuText.caption, maxLines: 2, overflow: TextOverflow.ellipsis),
+                Text(node.model.isEmpty ? 'No model' : node.model, style: MuText.headline, maxLines: 1, overflow: TextOverflow.ellipsis),
+                if (node.leadModel.isNotEmpty) Text('Bigger work: ${node.leadModel}', style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
+                if (detail.isNotEmpty) Text(detail, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
               ],
             ),
           ),
-          if (onChange != null)
-            Icon(locked ? Icons.lock_outline_rounded : Icons.tune_rounded, size: 18, color: MuColors.ink3),
+          const SizedBox(width: MuSpace.x2),
+          if (node.effort.isNotEmpty) Text(node.effort, style: MuText.label.copyWith(color: MuColors.ink2)),
+          if (onChange != null && !locked) Icon(Icons.chevron_right_rounded, size: MuIcon.md, color: MuColors.ink3),
         ],
       ),
     );
     if (onChange == null) return Semantics(container: true, label: label, child: row);
     // A locked row stays fully readable; tapping it says why nothing happens.
     return Pressable(
-      radius: MuRadius.sm,
+      radius: 0,
       dimDisabled: false,
       semanticLabel: locked ? '$label. Locked while a run is active.' : '$label. Change model or effort.',
       onTap: locked ? () => showMuSnack(context, 'Models change between runs') : onChange,

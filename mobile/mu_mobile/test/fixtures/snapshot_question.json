@@ -58,6 +58,7 @@
       {
         "effort": "High",
         "model": "Claude Opus 5.6",
+        "provider": "claude",
         "role": "Lead",
         "sandbox": "main",
         "trigger": "entry"
@@ -65,6 +66,7 @@
       {
         "effort": "Med",
         "model": "Claude Sonnet 5.6",
+        "provider": "claude",
         "role": "Worker",
         "sandbox": "worktree",
         "trigger": "on delegate"
@@ -72,6 +74,7 @@
       {
         "effort": "High",
         "model": "GPT-6.2 Sol",
+        "provider": "codex",
         "role": "Reviewer",
         "sandbox": "read-only",
         "trigger": "auto on diff"

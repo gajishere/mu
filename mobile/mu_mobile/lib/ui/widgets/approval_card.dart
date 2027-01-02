@@ -266,7 +266,7 @@ class _ApprovalBodyState extends State<ApprovalBody> with SingleTickerProviderSt
                     ),
                     child: Row(
                       children: [
-                        Icon(Icons.warning_amber_rounded, size: 20, color: MuColors.danger),
+                        Icon(Icons.warning_amber_rounded, size: MuIcon.md, color: MuColors.danger),
                         const SizedBox(width: MuSpace.x2),
                         Expanded(
                           child: Text('Dangerous command', style: MuText.label.copyWith(color: MuColors.danger)),
@@ -275,7 +275,8 @@ class _ApprovalBodyState extends State<ApprovalBody> with SingleTickerProviderSt
                     ),
                   ),
                 Padding(
-                  padding: const EdgeInsets.all(MuSpace.x3),
+                  // The title row is as high as its button, so it needs little room above.
+                  padding: EdgeInsets.fromLTRB(MuSpace.x3, partial ? MuSpace.x3 : MuSpace.x1, MuSpace.x3, MuSpace.x3),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     mainAxisSize: MainAxisSize.min,
@@ -323,12 +324,12 @@ class _ApprovalBodyState extends State<ApprovalBody> with SingleTickerProviderSt
                             children: [
                               Padding(
                                 padding: const EdgeInsets.only(top: 1),
-                                child: Icon(Icons.cloud_off_rounded, size: 16, color: MuColors.warn),
+                                child: Icon(Icons.cloud_off_rounded, size: MuIcon.sm, color: MuColors.warn),
                               ),
                               const SizedBox(width: MuSpace.x2),
                               Expanded(
                                 child: Text(
-                                  'Reconnecting — this may already be handled on the desktop',
+                                  'Reconnecting. This may already be handled on the desktop',
                                   style: MuText.caption.copyWith(color: MuColors.warn),
                                 ),
                               ),
@@ -343,7 +344,7 @@ class _ApprovalBodyState extends State<ApprovalBody> with SingleTickerProviderSt
                             children: [
                               Padding(
                                 padding: const EdgeInsets.only(top: 1),
-                                child: Icon(Icons.error_outline_rounded, size: 16, color: MuColors.danger),
+                                child: Icon(Icons.error_outline_rounded, size: MuIcon.sm, color: MuColors.danger),
                               ),
                               const SizedBox(width: MuSpace.x2),
                               Expanded(child: Text(_error!, style: MuText.caption.copyWith(color: MuColors.danger))),
@@ -403,7 +404,7 @@ class SessionLink extends StatelessWidget {
               child: Text(title,
                   style: MuText.label.copyWith(color: MuColors.ink2), maxLines: 1, overflow: TextOverflow.ellipsis),
             ),
-            Icon(Icons.chevron_right_rounded, size: 20, color: MuColors.ink3),
+            Icon(Icons.chevron_right_rounded, size: MuIcon.md, color: MuColors.ink3),
           ],
         ),
       );
@@ -435,7 +436,7 @@ class _Meta extends StatelessWidget {
           'Requested by',
           Row(
             children: [
-              if (provider.isNotEmpty) ...[ProviderMark(provider: provider, size: 14), const SizedBox(width: 6)],
+              if (provider.isNotEmpty) ...[ProviderMark(provider: provider, size: MuIcon.sm), const SizedBox(width: 6)],
               Flexible(
                 child: Text(
                   origin.isEmpty ? 'Lead agent' : origin,
@@ -519,7 +520,7 @@ class _Command extends StatelessWidget {
                       ),
                     ),
                     Icon(expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                        size: 20, color: MuColors.ink2),
+                        size: MuIcon.md, color: MuColors.ink2),
                   ],
                 ),
               ),

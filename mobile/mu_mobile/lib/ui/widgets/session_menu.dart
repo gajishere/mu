@@ -56,7 +56,7 @@ Future<void> showSessionMenu(BuildContext context, BuildContext anchor, SessionS
                     : () {
                         close();
                         compactSession(context, store, sid);
-                      }, dense: true, detail: h.running ? 'Available when the run ends' : 'Summarises earlier steps to free up context'),
+                      }, dense: true, detail: h.running ? 'Available when the run ends' : 'Frees up context'),
               if (h.chat && store.caps.value.chat)
                 SheetAction(Icons.drive_file_move_outlined, 'Continue in a project', !online || h.running
                     ? null
@@ -72,15 +72,12 @@ Future<void> showSessionMenu(BuildContext context, BuildContext anchor, SessionS
                         pickMode(context, store, sid);
                       }, dense: true, detail: kModes.firstWhere((m) => m.$1 == h.mode, orElse: () => kModes.first).$2)
               else if (!h.chat && store.supports('set_plan_mode'))
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4),
-                  child: SwitchRow(
+                SwitchRow(
                     icon: Icons.map_outlined,
                     title: 'Plan mode',
                     subtitle: 'The lead plans first and changes nothing',
                     value: h.planMode,
                     onChanged: online ? (v) => runAndReport(ctx, store.setPlanMode(v, sessionId: sid)) : null,
-                  ),
                 ),
               if (nodes.isNotEmpty)
                 SheetAction(Icons.tune_rounded, 'Models', () {

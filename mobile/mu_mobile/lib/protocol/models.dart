@@ -705,8 +705,16 @@ class StageNode extends MuModel {
     this.effort = '',
     this.sandbox = '',
     this.trigger = '',
+    this.provider = '',
+    this.leadModel = '',
   });
   final String role, model, effort, sandbox, trigger;
+
+  /// `claude|codex|gemini|grok|local|mu`; '' from an older desktop.
+  final String provider;
+
+  /// The lead's real model while mu Agent stands in its place.
+  final String leadModel;
 
   factory StageNode.parse(Map<String, dynamic> m) => StageNode(
         role: asStr(m['role']),
@@ -714,10 +722,12 @@ class StageNode extends MuModel {
         effort: asStr(m['effort']),
         sandbox: asStr(m['sandbox']),
         trigger: asStr(m['trigger']),
+        provider: asStr(m['provider']),
+        leadModel: asStr(m['lead_model']),
       );
 
   @override
-  List<Object?> get props => [role, model, effort, sandbox, trigger];
+  List<Object?> get props => [role, model, effort, sandbox, trigger, provider, leadModel];
 }
 
 // ---------------------------------------------------------------------------

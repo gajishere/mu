@@ -2,6 +2,17 @@
 
 All notable changes to mu are listed here. Versions follow [semantic versioning](https://semver.org).
 
+## 0.7.1 (2027-01-02)
+
+### New
+- **mu Agent on your phone.** Pick it in mu Mobile for the model you talk to.
+- **mu Mobile 0.5.0 looks clearer everywhere.** Sessions that need you or are running come first, steps and waiting messages share one line above the message box, the model list has a search, and the settings are much shorter. Local models show their maker's logo.
+
+### Fixed
+- **Picking a model on the phone turns mu Agent off,** as it does on the PC.
+- **A session started on the phone begins with mu Agent** when that is your default.
+- **A picture that failed to load on the phone** asks again when the connection is back, or when you tap it.
+
 ## 0.7.0 (2027-01-02)
 
 ### New

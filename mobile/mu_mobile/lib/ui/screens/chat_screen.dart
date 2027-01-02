@@ -4,10 +4,8 @@ import '../core_scope.dart';
 import '../errors.dart';
 import '../material.dart';
 import '../widgets/approval_card.dart';
-import '../widgets/chat_extras.dart';
+import '../widgets/chat_deck.dart';
 import '../widgets/next_step.dart';
-import '../widgets/queue_strip.dart';
-import '../widgets/checklist_card.dart';
 import '../widgets/composer.dart';
 import '../widgets/question_card.dart';
 import '../widgets/transcript.dart';
@@ -39,7 +37,7 @@ class _ChatLayout extends MultiChildLayoutDelegate {
   bool shouldRelayout(_ChatLayout old) => old.groupFraction != groupFraction;
 }
 
-/// Chat tab: transcript, then a bottom group (next step, steps, queue, approval / question) and the
+/// Chat tab: transcript, then a bottom group (next step, [ChatDeck], approval / question) and the
 /// composer. Every part listens to exactly the store listenables it needs, so typing or a streaming token
 /// rebuilds only its own part.
 ///
@@ -106,10 +104,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (!keyboard && !waiting) const NextStep(),
-                          if (!keyboard && !waiting) const SideTasks(),
-                          if (!keyboard && !waiting) const CheckStrip(),
-                          if (!keyboard && !waiting) const ChecklistCard(),
-                          if (!waiting) const QueueStrip(),
+                          if (!waiting) ChatDeck(queueOnly: keyboard),
                           const ApprovalCard(),
                           const QuestionCard(),
                         ],

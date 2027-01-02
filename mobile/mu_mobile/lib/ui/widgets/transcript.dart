@@ -393,7 +393,7 @@ class TranscriptState extends State<Transcript> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.keyboard_arrow_up_rounded, size: 16, color: MuColors.ink1),
+                    Icon(Icons.keyboard_arrow_up_rounded, size: MuIcon.sm, color: MuColors.ink1),
                     const SizedBox(width: 6),
                     Text('Previous message', style: MuText.label),
                   ],
@@ -417,7 +417,7 @@ class TranscriptState extends State<Transcript> {
                 width: 40,
                 height: 40,
                 decoration: muSurface(MuLevel.floating, radius: 99),
-                child: Icon(Icons.arrow_downward_rounded, size: 20, color: MuColors.ink1),
+                child: Icon(Icons.arrow_downward_rounded, size: MuIcon.md, color: MuColors.ink1),
               ),
             ),
           ),

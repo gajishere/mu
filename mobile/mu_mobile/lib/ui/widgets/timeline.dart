@@ -11,12 +11,12 @@ import 'live_clock.dart';
 import 'pressable.dart';
 import 'provider_mark.dart';
 
-/// The desktop's timeline colours (`activity_card.rs`): model violet, tools blue, waiting on workers ink, approval
+/// The desktop's timeline colours (`activity_card.rs`): model violet, tools blue, waiting on workers grey, approval
 /// amber, error rose, queued outlined. Never the provider colours.
 Color segColor(SegClass c) => switch (c) {
       SegClass.model => MuColors.think,
       SegClass.tool => MuColors.link,
-      SegClass.workers => MuColors.ink1,
+      SegClass.workers => MuColors.ink3,
       SegClass.approval => MuColors.ask,
       SegClass.error => MuColors.danger,
       SegClass.queued => MuColors.ink2,
@@ -31,9 +31,9 @@ String segLabel(SegClass c) => switch (c) {
       SegClass.queued => 'Queued',
     };
 
-const double kLaneBarHeight = 16;
+const double kLaneBarHeight = 10;
 const double kAxisHeight = 22;
-const double _kInset = MuSpace.x3;
+const double _kInset = MuSpace.x4;
 const double _kAxisFont = 10.5;
 
 /// Paints one lane: a track bar with its coloured segments and the live playhead. Safe for any data
@@ -210,7 +210,7 @@ class _TimelineViewState extends State<TimelineView> {
       children: [
         if (kinds.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.only(bottom: MuSpace.x3),
+            padding: const EdgeInsets.fromLTRB(MuSpace.x1, 0, MuSpace.x1, MuSpace.x3),
             child: Wrap(
               spacing: MuSpace.x3,
               runSpacing: 4,
@@ -305,7 +305,7 @@ class _Lane extends StatelessWidget {
       return LayoutBuilder(
         builder: (context, c) => Row(
           children: [
-            ProviderMark(provider: t.provider, model: t.model, size: 14),
+            ProviderMark(provider: t.provider, model: t.model, size: MuIcon.sm),
             const SizedBox(width: MuSpace.x2),
             Expanded(child: Text(title, style: MuText.label, maxLines: 1, overflow: TextOverflow.ellipsis)),
             const SizedBox(width: MuSpace.x2),
@@ -328,7 +328,7 @@ class _Lane extends StatelessWidget {
               turns: selected ? 0.25 : 0,
               duration: MuMotion.d(context, MuMotion.base),
               curve: MuMotion.out,
-              child: Icon(Icons.chevron_right_rounded, size: 20, color: MuColors.ink3),
+              child: Icon(Icons.chevron_right_rounded, size: MuIcon.md, color: MuColors.ink3),
             ),
           ],
         ),
@@ -337,9 +337,9 @@ class _Lane extends StatelessWidget {
 
     final nowMs = timeline.totalMs;
     final split = trackSplitText(t);
-    final line = BorderSide(color: MuColors.lineStrong);
+    final line = BorderSide(color: MuColors.line);
     return Pressable(
-      radius: MuRadius.sm,
+      radius: MuRadius.lg,
       minSize: const Size(48, 52),
       selected: selected,
       semanticLabel: '$title, $status, ${fmtDuration(trackDurationMs(t, nowMs))}.'
@@ -353,8 +353,8 @@ class _Lane extends StatelessWidget {
           // Selected: shares its border with the split card below (no bottom edge).
           border: selected ? Border(top: line, left: line, right: line) : null,
           borderRadius: selected
-              ? const BorderRadius.vertical(top: Radius.circular(MuRadius.sm))
-              : BorderRadius.circular(MuRadius.sm),
+              ? const BorderRadius.vertical(top: Radius.circular(MuRadius.lg))
+              : BorderRadius.circular(MuRadius.lg),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -389,14 +389,14 @@ class _SplitCard extends StatelessWidget {
       (SegClass.workers, track.workersMs, 'Workers'),
     ];
     final total = parts.fold<int>(0, (a, p) => a + (p.$2 < 0 ? 0 : p.$2));
-    final line = BorderSide(color: MuColors.lineStrong);
+    final line = BorderSide(color: MuColors.line);
     return Container(
       margin: const EdgeInsets.only(bottom: MuSpace.x2),
       padding: const EdgeInsets.all(_kInset),
       decoration: BoxDecoration(
         color: MuColors.bg1,
         border: Border(left: line, right: line, bottom: line),
-        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(MuRadius.sm)),
+        borderRadius: const BorderRadius.vertical(bottom: Radius.circular(MuRadius.lg)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

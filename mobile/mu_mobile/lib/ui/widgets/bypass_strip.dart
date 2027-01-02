@@ -67,7 +67,7 @@ class _BypassStripState extends State<BypassStrip> {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Icons.shield_outlined, size: 20, color: MuColors.danger)),
+                        Padding(padding: const EdgeInsets.only(top: 2), child: Icon(Icons.shield_outlined, size: MuIcon.md, color: MuColors.danger)),
                         const SizedBox(width: MuSpace.x3),
                         Expanded(child: label),
                       ],
@@ -78,7 +78,7 @@ class _BypassStripState extends State<BypassStrip> {
               }
               return Row(
                 children: [
-                  Icon(Icons.shield_outlined, size: 20, color: MuColors.danger),
+                  Icon(Icons.shield_outlined, size: MuIcon.md, color: MuColors.danger),
                   const SizedBox(width: MuSpace.x3),
                   Expanded(child: label),
                   if (action != null) action,

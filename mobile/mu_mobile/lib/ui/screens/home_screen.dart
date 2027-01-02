@@ -15,7 +15,6 @@ import '../widgets/bypass_strip.dart';
 import '../widgets/chat_extras.dart';
 import '../widgets/common.dart';
 import '../widgets/connection_banner.dart';
-import '../widgets/live_clock.dart';
 import '../widgets/pressable.dart';
 import '../widgets/session_actions.dart';
 import '../widgets/top_bar.dart';
@@ -80,6 +79,9 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _searching = false, _showArchived = false;
   Set<String> _seen = {};
 
+  /// The list ends above the New session button, so its words cover nothing.
+  final ValueNotifier<bool> _fits = ValueNotifier(false);
+
   @override
   void initState() {
     super.initState();
@@ -95,6 +97,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _core.openRequests.removeListener(_onTapped);
     _core.store.needsYou.removeListener(_onNeedsYou);
     _query.dispose();
+    _fits.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -148,12 +151,25 @@ class _HomeScreenState extends State<HomeScreen> {
               child: ScaleTransition(scale: Tween(begin: 0.9, end: 1.0).animate(CurvedAnimation(parent: a, curve: MuMotion.out)), child: child),
             ),
             child: conn.isConnected && !_searching
-                ? MuButton(
-                    label: 'New session',
-                    icon: Icons.add_rounded,
-                    kind: MuButtonKind.primary,
-                    pill: true,
-                    onPressed: () => startNewSession(context),
+                ? ValueListenableBuilder(
+                    valueListenable: _fits,
+                    builder: (context, fits, _) => TweenAnimationBuilder<double>(
+                      tween: Tween(end: fits ? 1 : 0),
+                      duration: MuMotion.d(context, MuMotion.base),
+                      curve: MuMotion.out,
+                      builder: (context, share, _) => Tooltip(
+                        message: 'New session',
+                        excludeFromSemantics: true,
+                        child: MuButton(
+                          label: 'New session',
+                          icon: Icons.add_rounded,
+                          kind: MuButtonKind.primary,
+                          pill: true,
+                          labelShare: share,
+                          onPressed: () => startNewSession(context),
+                        ),
+                      ),
+                    ),
                   )
                 : const SizedBox.shrink(),
           ),
@@ -179,9 +195,15 @@ class _HomeScreenState extends State<HomeScreen> {
                     final r = await store.refresh();
                     if (!r.ok && context.mounted) showMuSnack(context, humanError(r), error: true);
                   },
-                  child: ListenableBuilder(
-                    listenable: Listenable.merge([store.sessions, store.needsYou, store.caps]),
-                    builder: (context, _) => _list(context, store),
+                  child: NotificationListener<ScrollMetricsNotification>(
+                    onNotification: (n) {
+                      if (n.depth == 0) _fits.value = n.metrics.maxScrollExtent <= 0;
+                      return false;
+                    },
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([store.sessions, store.needsYou, store.caps]),
+                      builder: (context, _) => _list(context, store),
+                    ),
                   ),
                 ),
               ),
@@ -227,7 +249,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         key: const ValueKey('icon'),
                         width: 48,
                         height: 48,
-                        child: Icon(Icons.search_rounded, size: 20, color: MuColors.ink3),
+                        child: Icon(Icons.search_rounded, size: MuIcon.md, color: MuColors.ink3),
                       ),
               ),
               Expanded(
@@ -258,43 +280,48 @@ class _HomeScreenState extends State<HomeScreen> {
     final all = store.sessions.value;
     final query = _query.text;
     final pad = EdgeInsets.fromLTRB(0, MuSpace.x2, 0, 88 + MediaQuery.viewPaddingOf(context).bottom);
-    Widget row(SessionSummary s, {bool child = false}) => _SessionRow(key: ValueKey('row-${s.id}'), s: s, child: child);
+    final titles = {for (final s in all) s.id: s.title};
+    // [from]: say which session started it, where that one is not right above.
+    Widget row(SessionSummary s, {bool child = false, bool last = true, bool from = true, bool sayRunning = true}) =>
+        _SessionRow(key: ValueKey('row-${s.id}'), s: s, child: child, last: last, sayRunning: sayRunning, from: !child && from ? titles[s.parentId] ?? '' : '');
 
     if (query.trim().isNotEmpty) {
       final hits = visibleSessions(all, query: query, showArchived: true);
-      return ListView(
+      if (hits.isEmpty) {
+        return MuEmpty(
+          icon: Icons.search_off_rounded,
+          title: 'No session matches',
+          text: '"${query.trim()}"',
+          action: ('Clear search', () => setState(_query.clear)),
+        );
+      }
+      return ListView.builder(
         padding: pad,
-        children: [
-          if (hits.isEmpty) _Message('No session matches "${query.trim()}".'),
-          for (final s in hits) row(s),
-        ],
+        itemCount: hits.length + 1,
+        itemBuilder: (_, i) => i == 0 ? _Section(hits.length == 1 ? '1 session' : '${hits.length} sessions') : row(hits[i - 1]),
       );
     }
 
     if (_searching) {
-      final projects = {for (final s in all) if (s.project.isNotEmpty && !s.chat) s.project}.toList()
-        ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      final projects = <String, int>{};
+      for (final s in all) {
+        if (s.project.isNotEmpty && !s.chat) projects[s.project] = (projects[s.project] ?? 0) + 1;
+      }
+      final names = projects.keys.toList()..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
       return ListView(
         padding: pad,
         children: [
-          if (projects.isNotEmpty) const _Section('Projects'),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x2),
-            child: Wrap(
-              spacing: MuSpace.x2,
-              runSpacing: MuSpace.x2,
-              children: [
-                for (final p in projects)
-                  MuChip(
-                    label: p,
-                    onTap: () => setState(() {
-                      _query.text = p;
-                      _focus.unfocus();
-                    }),
-                  ),
-              ],
+          if (names.isNotEmpty) const _Section('Projects'),
+          for (final p in names)
+            Pressable(
+              radius: 0,
+              semanticLabel: '$p, ${projects[p]} ${projects[p] == 1 ? 'session' : 'sessions'}',
+              onTap: () => setState(() {
+                _query.text = p;
+                _focus.unfocus();
+              }),
+              child: MuRow(icon: Icons.folder_outlined, title: p, trailing: Text('${projects[p]}', style: MuText.tabular)),
             ),
-          ),
         ],
       );
     }
@@ -315,45 +342,58 @@ class _HomeScreenState extends State<HomeScreen> {
     final archived = [for (final s in all) if (s.archived && !carded.contains(s.id)) s];
     // When the list of cards changes, every card may have moved: see [ApprovalBody.armKey].
     final armKey = cards.map((n) => '${n.sessionId}:${n.approval?.id}').join('|');
-    return ListView(
-      padding: pad,
-      children: [
-        if (all.isEmpty) const _Message('No sessions yet. Start one and it runs on your desktop.'),
-        const _StayOffer(),
-        Padding(padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3), child: PaceStrip(onTap: () => LimitsScreen.open(context))),
-        if (cards.isNotEmpty || waiting.isNotEmpty) _Section('Needs you', count: cards.length + waiting.length),
-        for (final n in cards) _NeedsYouCard(key: ValueKey('needs-${n.sessionId}'), item: n, armKey: armKey),
-        for (final s in waiting) row(s),
-        if (running.isNotEmpty) const _Section('Running'),
-        for (final s in running) row(s),
-        for (final group in const ['Pinned', 'Today', 'Yesterday', 'Earlier'])
-          for (final (i, (s, child)) in (groups[group] ?? const []).indexed) ...[if (i == 0) _Section(group), row(s, child: child)],
-        if (archived.isNotEmpty)
-          Pressable(
-            onTap: () => setState(() => _showArchived = !_showArchived),
-            radius: 0,
-            semanticLabel: _showArchived ? 'Hide archived sessions' : 'Show ${archived.length} archived ${archived.length == 1 ? 'session' : 'sessions'}',
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4, vertical: MuSpace.x3),
-              child: Row(
-                children: [
-                  Expanded(child: Text('ARCHIVED (${archived.length})', style: MuText.overline)),
-                  AnimatedRotation(
-                    turns: _showArchived ? 0.5 : 0,
-                    duration: MuMotion.d(context, MuMotion.base),
-                    curve: MuMotion.out,
-                    child: Icon(Icons.expand_more_rounded, size: 20, color: MuColors.ink3),
+    if (all.isEmpty && cards.isEmpty) {
+      return ListView(
+        padding: pad,
+        children: [
+          const _StayOffer(),
+          const SizedBox(height: MuSpace.x8),
+          const MuEmpty(icon: Icons.terminal_rounded, title: 'No sessions yet', text: 'Start one and it runs on your desktop.'),
+        ],
+      );
+    }
+    // Built one by one while scrolling: the list can be hundreds of sessions long.
+    final rows = <Widget Function()>[
+      _StayOffer.new,
+      () => Padding(padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3), child: PaceStrip(onTap: () => LimitsScreen.open(context))),
+      if (cards.isNotEmpty || waiting.isNotEmpty) () => _Section('Needs you', count: cards.length + waiting.length),
+      for (final n in cards) () => _NeedsYouCard(key: ValueKey('needs-${n.sessionId}'), item: n, armKey: armKey),
+      for (final s in waiting) () => row(s),
+      if (running.isNotEmpty) () => const _Section('Running'),
+      for (final s in running) () => row(s, sayRunning: false),
+      for (final name in const ['Pinned', 'Today', 'Yesterday', 'Earlier'])
+        if (groups[name] case final list?) ...[
+          () => _Section(name),
+          for (final (i, (s, child)) in list.indexed) () => row(s, child: child, last: i + 1 == list.length || !list[i + 1].$2),
+        ],
+      if (archived.isNotEmpty) ...[
+        () => Padding(
+              padding: const EdgeInsets.only(top: MuSpace.x3),
+              child: Pressable(
+                onTap: () => setState(() => _showArchived = !_showArchived),
+                radius: 0,
+                semanticLabel: _showArchived ? 'Hide archived sessions' : 'Show ${archived.length} archived ${archived.length == 1 ? 'session' : 'sessions'}',
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4),
+                  child: Row(
+                    children: [
+                      Expanded(child: Text('Archived (${archived.length})', style: MuText.overline)),
+                      AnimatedRotation(
+                        turns: _showArchived ? 0.5 : 0,
+                        duration: MuMotion.d(context, MuMotion.base),
+                        curve: MuMotion.out,
+                        child: Icon(Icons.expand_more_rounded, size: MuIcon.md, color: MuColors.ink3),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-        MuExpand(
-          open: _showArchived && archived.isNotEmpty,
-          builder: (_) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final s in archived) row(s)]),
-        ),
+        if (_showArchived)
+          for (final s in archived) () => MuEnter(key: ValueKey('archived-${s.id}'), animate: true, child: row(s)),
       ],
-    );
+    ];
+    return ListView.builder(padding: pad, itemCount: rows.length, itemBuilder: (_, i) => rows[i]());
   }
 }
 
@@ -411,7 +451,7 @@ class _StayOfferState extends State<_StayOffer> {
           Text('Get asked while the phone is locked?', style: MuText.headline),
           const SizedBox(height: MuSpace.x1),
           Text(
-            'mu stays connected in the background and alerts you when a session needs you. Android shows a permanent notification for it.',
+            'mu stays connected in the background. Android shows a permanent notification for it.',
             style: MuText.bodySmall,
           ),
           const SizedBox(height: MuSpace.x3),
@@ -443,22 +483,11 @@ class _Section extends StatelessWidget {
           excludeSemantics: true,
           child: Row(
             children: [
-              Text(text.toUpperCase(), style: MuText.overline),
+              Text(text, style: MuText.overline),
               if (count > 0) ...[const SizedBox(width: MuSpace.x2), CountBadge(count: count)],
             ],
           ),
         ),
-      );
-}
-
-class _Message extends StatelessWidget {
-  const _Message(this.text);
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: MuSpace.x8, vertical: 72),
-        child: Text(text, textAlign: TextAlign.center, style: MuText.body.copyWith(color: MuColors.ink2)),
       );
 }
 
@@ -504,31 +533,77 @@ class _NeedsYouCard extends StatelessWidget {
   }
 }
 
-/// Tap opens the session, long press shows rename / pin / archive (also in the session's own menu).
+/// Tap opens the session, long press shows rename / pin / archive (also in the session's own menu). One that runs or
+/// waits stands on its own plate; the quiet ones are a plain list.
 class _SessionRow extends StatelessWidget {
-  const _SessionRow({super.key, required this.s, this.child = false});
+  const _SessionRow({super.key, required this.s, this.child = false, this.last = true, this.from = '', this.sayRunning = true});
   final SessionSummary s;
 
-  /// Started from the session above it.
-  final bool child;
+  /// Started from the session above it; [last] of them.
+  final bool child, last;
+
+  /// The title of the session that started it, when that is not the one above.
+  final String from;
+
+  /// False below the heading that says it.
+  final bool sayRunning;
 
   @override
   Widget build(BuildContext context) {
     final waiting = sessionNeedsYou(s);
-    final (Color? color, String word) = switch (s.status) {
-      'needs_approval' => (MuColors.signal, 'Needs approval'),
-      _ when waiting => (MuColors.signal, 'Needs your answer'),
-      _ when s.running => (MuColors.signal, 'Running'),
-      'done' => (MuColors.ok, 'Finished'),
-      _ => (null, ''),
-    };
+    final live = waiting || s.running;
+    final word = sessionWord(s);
+    final shownWord = !waiting && s.running && !sayRunning ? '' : word;
     final at = DateTime.tryParse(s.updatedAt);
     final title = s.title.isEmpty ? 'Untitled session' : s.title;
-    final where = sessionPlace(s);
+    final place = sessionPlace(s);
+    final where = [if (place.isNotEmpty) place, if (from.isNotEmpty) 'from $from'].join('  ·  ');
     final age = at == null || s.running ? '' : fmtAgo(muNow().difference(at));
+    final row = Padding(
+      padding: EdgeInsets.fromLTRB(child ? MuSpace.x4 + 30 : (live ? MuSpace.x3 : MuSpace.x4), MuSpace.x3, live ? MuSpace.x3 : MuSpace.x4, MuSpace.x3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SessionSign(s),
+          const SizedBox(width: MuSpace.x3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(title,
+                          style: MuText.headline.copyWith(fontWeight: live ? FontWeight.w600 : FontWeight.w500), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    ),
+                    if (s.pinned) ...[const SizedBox(width: MuSpace.x2), Icon(Icons.push_pin_rounded, size: MuIcon.sm, color: MuColors.ink3)],
+                    if (age.isNotEmpty) ...[const SizedBox(width: MuSpace.x2), Text(age, style: MuText.tabular)],
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text.rich(
+                  TextSpan(children: [
+                    if (shownWord.isNotEmpty)
+                      TextSpan(
+                        text: shownWord,
+                        style: TextStyle(color: waiting ? MuColors.attention : (s.running ? MuColors.ink1 : MuColors.ok), fontWeight: FontWeight.w500),
+                      ),
+                    if (where.isNotEmpty) TextSpan(text: shownWord.isEmpty ? where : '  ·  $where'),
+                  ]),
+                  style: MuText.caption,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
     return Pressable(
-      radius: 0,
-      minSize: const Size(48, 64),
+      radius: live ? MuRadius.lg : 0,
+      minSize: const Size(48, 60),
       semanticLabel: [
         title,
         if (word.isNotEmpty) word,
@@ -539,38 +614,14 @@ class _SessionRow extends StatelessWidget {
       ].join(', '),
       onTap: () => SessionScreen.open(context, s.id),
       onLongPress: () => showSessionActions(context, s),
-      // Two lines like the desktop's list: title and age, then where it runs and how it is doing.
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(child ? MuSpace.x8 : MuSpace.x4, MuSpace.x3, MuSpace.x4, MuSpace.x3),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(child: Text(title, style: MuText.headline, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                if (s.pinned) ...[const SizedBox(width: MuSpace.x2), Icon(Icons.push_pin_rounded, size: 14, color: MuColors.ink3)],
-                if (age.isNotEmpty) ...[const SizedBox(width: MuSpace.x2), Text(age, style: MuText.caption)],
-              ],
-            ),
-            const SizedBox(height: MuSpace.x1),
-            Row(
-              children: [
-                Expanded(child: Text(where, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                if (color != null) ...[
-                  const SizedBox(width: MuSpace.x2),
-                  if (waiting)
-                    ConstrainedBox(constraints: const BoxConstraints(maxWidth: 220), child: MuChip(label: word, color: color, fill: MuColors.signalSoft))
-                  else ...[
-                    s.running ? PulseDot(color: color, size: 7) : StatusDot(color: color, size: 7),
-                    const SizedBox(width: 6),
-                    Text(word, style: MuText.caption),
-                  ],
-                ],
-              ],
-            ),
-          ],
-        ),
-      ),
+      child: live
+          ? Padding(
+              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x1),
+              child: DecoratedBox(decoration: muSurface(MuLevel.raised), child: row),
+            )
+          : child
+              ? BranchLine(last: last, child: row)
+              : row,
     );
   }
 }

@@ -1,14 +1,29 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import '../format.dart';
 import '../material.dart';
 import '../theme.dart';
+import 'model_logos.dart';
 
-/// The provider's own logo (Claude, OpenAI, Gemini, Grok), drawn from its vector outline so it is sharp at any size.
+/// What [ProviderMark] draws: `claude|openai|gemini|grok`, `mu` for mu Agent, `local:<maker>`, `local` for a
+/// local model of an unknown maker, or ''. A file of the user's own can have any ID; then its [name] tells the maker.
+String markOf(String provider, [String model = '', String name = '']) {
+  switch (provider.toLowerCase()) {
+    case 'mu':
+      return 'mu';
+    case 'local':
+      final maker = makerOf(model) ?? makerOf(name);
+      return maker == null ? 'local' : 'local:$maker';
+  }
+  return providerOf(provider, model);
+}
+
+/// The provider's own logo (for a local model its maker's), drawn from its vector outline so it is sharp at any size.
 class ProviderMark extends StatelessWidget {
-  const ProviderMark({super.key, required this.provider, this.model = '', this.size = 16});
+  const ProviderMark({super.key, required this.provider, this.model = '', this.name = '', this.size = 16});
 
-  final String provider, model;
+  final String provider, model, name;
   final double size;
 
   @override
@@ -16,7 +31,7 @@ class ProviderMark extends StatelessWidget {
     return ExcludeSemantics(
       child: SizedBox.square(
         dimension: size,
-        child: CustomPaint(painter: _MarkPainter(providerOf(provider, model), MuColors.isLight)),
+        child: CustomPaint(painter: _MarkPainter(markOf(provider, model, name), MuColors.isLight)),
       ),
     );
   }
@@ -27,11 +42,14 @@ class _MarkPainter extends CustomPainter {
   final String p;
   final bool light;
 
-  static final Path _claudePath = svgPath(_claude), _openaiPath = svgPath(_openai), _geminiPath = svgPath(_gemini), _grokPath = svgPath(_grok);
+  static final Path _claudePath = svgPath(_claude), _openaiPath = svgPath(openaiOutline), _geminiPath = svgPath(_gemini), _grokPath = svgPath(_grok), _muPath = svgPath(muAgentOutline);
+  static final Map<ModelLogo, List<Path>> _logoPaths = {};
 
   @override
   void paint(Canvas canvas, Size s) {
-    canvas.scale(s.width / 24, s.height / 24); // every outline is on a 24 x 24 grid
+    final logo = p.startsWith('local:') ? modelLogos[p.substring(6)] : null;
+    if (logo != null) return _paintLogo(canvas, s, logo);
+    canvas.scale(s.width / 24, s.height / 24); // every outline below is on a 24 x 24 grid
     switch (p) {
       case 'claude':
         canvas.drawPath(_claudePath, Paint()..color = MuColors.claude);
@@ -49,8 +67,44 @@ class _MarkPainter extends CustomPainter {
         }
       case 'grok':
         canvas.drawPath(_grokPath, Paint()..color = MuColors.ink2);
+      case 'mu':
+        for (var i = 0; i < 3; i++) {
+          canvas.drawPath(_muPath, Paint()..color = MuColors.signal);
+          canvas
+            ..translate(12, 12)
+            ..rotate(2 * math.pi / 3)
+            ..translate(-12, -12);
+        }
+      case 'local': // a chip
+        final line = Paint()
+          ..color = MuColors.ink3
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8
+          ..strokeCap = StrokeCap.round;
+        canvas.drawRRect(RRect.fromLTRBR(6, 6, 18, 18, const Radius.circular(2.5)), line);
+        canvas.drawRect(const Rect.fromLTRB(10, 10, 14, 14), line);
+        for (final at in const [9.5, 14.5]) {
+          canvas
+            ..drawLine(Offset(at, 2.5), Offset(at, 6), line)
+            ..drawLine(Offset(at, 18), Offset(at, 21.5), line)
+            ..drawLine(Offset(2.5, at), Offset(6, at), line)
+            ..drawLine(Offset(18, at), Offset(21.5, at), line);
+        }
       default:
         canvas.drawCircle(const Offset(12, 12), 4, Paint()..color = MuColors.ink3);
+    }
+  }
+
+  void _paintLogo(Canvas canvas, Size s, ModelLogo logo) {
+    canvas
+      ..scale(s.width / logo.side, s.height / logo.side)
+      ..translate(-logo.origin, -logo.origin);
+    final tint = logo.tint == null ? null : (light ? logo.tint!.$1 : logo.tint!.$2);
+    final paths = _logoPaths[logo] ??= [
+      for (final part in logo.parts) svgPath(part.d)..fillType = logo.evenOdd ? PathFillType.evenOdd : PathFillType.nonZero,
+    ];
+    for (final (i, part) in logo.parts.indexed) {
+      canvas.drawPath(paths[i], Paint()..color = Color(part.color ?? tint!));
     }
   }
 
@@ -58,16 +112,20 @@ class _MarkPainter extends CustomPainter {
   bool shouldRepaint(_MarkPainter old) => old.p != p || old.light != light;
 }
 
-/// Parses the SVG path commands the logos use: M L H V C A Z, absolute and relative.
+/// Parses the SVG path commands the logos use: M L H V C S Q A Z, absolute and relative.
 Path svgPath(String d) {
   final path = Path();
   final tokens = RegExp(r'[a-zA-Z]|-?(?:\d+\.?\d*|\.\d+)').allMatches(d).map((m) => m[0]!).toList();
   var i = 0, x = 0.0, y = 0.0, sx = 0.0, sy = 0.0, cmd = '';
   double n() => double.parse(tokens[i++]);
+  // The second control point of the last cubic, which S mirrors.
+  Offset? control;
   while (i < tokens.length) {
     if (RegExp('[a-zA-Z]').hasMatch(tokens[i])) cmd = tokens[i++];
     final rel = cmd == cmd.toLowerCase();
     final ox = rel ? x : 0.0, oy = rel ? y : 0.0;
+    final mirrored = control == null ? Offset(x, y) : Offset(2 * x - control.dx, 2 * y - control.dy);
+    control = null;
     switch (cmd.toLowerCase()) {
       case 'm':
         path.moveTo(x = sx = ox + n(), y = sy = oy + n());
@@ -79,7 +137,14 @@ Path svgPath(String d) {
       case 'v':
         path.lineTo(x, y = oy + n());
       case 'c':
-        path.cubicTo(ox + n(), oy + n(), ox + n(), oy + n(), x = ox + n(), y = oy + n());
+        final x1 = ox + n(), y1 = oy + n();
+        control = Offset(ox + n(), oy + n());
+        path.cubicTo(x1, y1, control.dx, control.dy, x = ox + n(), y = oy + n());
+      case 's':
+        control = Offset(ox + n(), oy + n());
+        path.cubicTo(mirrored.dx, mirrored.dy, control.dx, control.dy, x = ox + n(), y = oy + n());
+      case 'q':
+        path.quadraticBezierTo(ox + n(), oy + n(), x = ox + n(), y = oy + n());
       case 'a':
         final r = Radius.elliptical(n(), n());
         final rot = n(), large = n() != 0, sweep = n() != 0;
@@ -113,22 +178,6 @@ const String _claude =
     '468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.944'
     '6-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579'
     'h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z';
-
-const String _openai =
-    'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4'
-    '.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.05'
-    '1 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3'
-    '.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 '
-    '4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 '
-    '0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .'
-    '7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.34'
-    '08 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757'
-    '.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.'
-    '0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107'
-    '-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l'
-    '4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742'
-    'a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1'
-    '.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z';
 
 const String _grok =
     'M3 8.2 12.2 21.5H16.3L7.1 8.2ZM7.1 15.6 3 21.5H7.1L9.1 18.5ZM16.9 2.5 9.9 12.7 11.9 15.7 21 2.5ZM17.6 9.4V21.5H21V4.5Z';

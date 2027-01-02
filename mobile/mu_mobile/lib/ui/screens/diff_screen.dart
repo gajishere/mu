@@ -119,12 +119,12 @@ class _Line extends StatelessWidget {
             child: SizedBox(
               width: MediaQuery.textScalerOf(context).scale(14),
               child: ExcludeSemantics(
-                child: Text(sign, style: MuText.mono.copyWith(fontSize: 12, color: line.kind == DiffLineKind.added ? MuColors.added : MuColors.danger)),
+                child: Text(sign, style: MuText.monoSmall.copyWith(color: line.kind == DiffLineKind.added ? MuColors.added : MuColors.danger)),
               ),
             ),
           ),
           Expanded(
-            child: Text(line.text, semanticsLabel: '$spoken${line.text}', style: MuText.mono.copyWith(fontSize: 12, color: color)),
+            child: Text(line.text, semanticsLabel: '$spoken${line.text}', style: MuText.monoSmall.copyWith(color: color)),
           ),
         ],
       ),

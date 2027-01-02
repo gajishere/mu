@@ -156,7 +156,7 @@ class _QuestionCardBodyState extends State<QuestionCardBody> {
       margin: const EdgeInsets.fromLTRB(MuSpace.x3, MuSpace.x2, MuSpace.x3, MuSpace.x2),
       header: Row(
         children: [
-          Icon(Icons.help_outline_rounded, size: 18, color: MuColors.signal),
+          Icon(Icons.help_outline_rounded, size: MuIcon.md, color: MuColors.signal),
           const SizedBox(width: MuSpace.x2),
           Expanded(
             child: Text(_items.length == 1 ? 'Question' : 'Question ${_idx + 1} of ${_items.length}', style: MuText.label),
@@ -219,12 +219,12 @@ class _QuestionCardBodyState extends State<QuestionCardBody> {
                 children: [
                   Padding(
                     padding: const EdgeInsets.only(top: 1),
-                    child: Icon(Icons.cloud_off_rounded, size: 16, color: MuColors.warn),
+                    child: Icon(Icons.cloud_off_rounded, size: MuIcon.sm, color: MuColors.warn),
                   ),
                   const SizedBox(width: MuSpace.x2),
                   Expanded(
                     child: Text(
-                      'Reconnecting — this may already be handled on the desktop',
+                      'Reconnecting. This may already be handled on the desktop',
                       style: MuText.caption.copyWith(color: MuColors.warn),
                     ),
                   ),
@@ -239,7 +239,7 @@ class _QuestionCardBodyState extends State<QuestionCardBody> {
                 children: [
                   Padding(
                     padding: const EdgeInsets.only(top: 1),
-                    child: Icon(Icons.error_outline_rounded, size: 16, color: MuColors.danger),
+                    child: Icon(Icons.error_outline_rounded, size: MuIcon.sm, color: MuColors.danger),
                   ),
                   const SizedBox(width: MuSpace.x2),
                   Expanded(child: Text(_error!, style: MuText.caption.copyWith(color: MuColors.danger))),
@@ -309,7 +309,7 @@ class _Option extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(icon, size: 20, color: selected ? MuColors.ink1 : MuColors.ink3),
+              Icon(icon, size: MuIcon.md, color: selected ? MuColors.ink1 : MuColors.ink3),
               const SizedBox(width: MuSpace.x3),
               Expanded(
                 child: Column(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../../protocol/protocol.dart';
 import '../../state/session_store.dart';
 import '../errors.dart';
@@ -38,6 +40,19 @@ class _StageModelSheetState extends State<_StageModelSheet> {
   String? _modelId;
   late String _effort = normalizeEffort(widget.node.effort);
   String _error = '';
+  final TextEditingController _query = TextEditingController();
+
+  /// The row of the current choice: the list opens with it in view.
+  final GlobalKey _current = GlobalKey();
+
+  Timer? _reveal;
+
+  @override
+  void dispose() {
+    _reveal?.cancel();
+    _query.dispose();
+    super.dispose();
+  }
 
   /// The session the sheet was opened for (guard id of the change).
   late final String _sid;
@@ -69,6 +84,14 @@ class _StageModelSheetState extends State<_StageModelSheet> {
         }
       }
     });
+    // Once the sheet has its full height: before that there is nothing to scroll to.
+    _reveal?.cancel();
+    _reveal = Timer(const Duration(milliseconds: 300), () {
+      final row = _current.currentContext;
+      if (row != null && row.mounted && _query.text.isEmpty) {
+        Scrollable.ensureVisible(row, duration: MuMotion.d(context, MuMotion.base), curve: MuMotion.out, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      }
+    });
   }
 
   Future<void> _save() async {
@@ -97,18 +120,89 @@ class _StageModelSheetState extends State<_StageModelSheet> {
     final running = widget.store.header.value.running;
     final c = _catalog;
     final role = widget.node.role.isEmpty ? 'Stage ${widget.stage + 1}' : widget.node.role;
-    final providers = <String>[];
-    if (c != null) {
-      for (final m in c.models) {
-        if (!providers.contains(m.provider)) providers.add(m.provider);
-      }
+    final q = _query.text.trim().toLowerCase();
+    bool match(ModelOption m) => q.isEmpty || m.name.toLowerCase().contains(q) || m.id.toLowerCase().contains(q) || _providerName(m.provider).toLowerCase().contains(q);
+    // mu Agent is not a provider's model: it stands alone, and only the lead can be it.
+    final agents = [for (final m in c?.models ?? const <ModelOption>[]) if (m.provider == 'mu' && widget.stage == 0 && match(m)) m];
+    final groups = <String, List<ModelOption>>{};
+    for (final m in c?.models ?? const <ModelOption>[]) {
+      if (m.provider != 'mu' && match(m)) (groups[m.provider] ??= []).add(m);
     }
+    // The maker of what runs now comes first.
+    final now = c?.models.where((m) => m.name == widget.node.model || m.id == widget.node.model).firstOrNull?.provider;
+    final makers = [if (groups.containsKey(now)) now!, for (final p in groups.keys) if (p != now) p];
+    Widget row(ModelOption m, {String about = ''}) => _ModelRow(
+          key: m.id == _modelId ? _current : null,
+          model: m,
+          about: about,
+          selected: m.id == _modelId,
+          enabled: !running,
+          onTap: () => setState(() => _modelId = m.id),
+        );
     return MuSheet(
       title: 'Model and effort',
+      pinned: Padding(
+        padding: const EdgeInsets.fromLTRB(MuSpace.x4, 0, MuSpace.x4, MuSpace.x2),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '$role  ·  now ${widget.node.model}${widget.node.effort.isEmpty ? '' : ' · ${widget.node.effort}'}',
+              style: MuText.caption,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            if (running)
+              Padding(
+                padding: const EdgeInsets.only(top: MuSpace.x3),
+                child: Row(
+                  children: [
+                    Icon(Icons.lock_outline_rounded, size: MuIcon.sm, color: MuColors.warn),
+                    const SizedBox(width: MuSpace.x2),
+                    Expanded(child: Text('A run is active. Change it when the run ends.', style: MuText.bodySmall)),
+                  ],
+                ),
+              )
+            else if ((c?.models.length ?? 0) > 8)
+              Padding(
+                padding: const EdgeInsets.only(top: MuSpace.x3),
+                child: TextField(
+                  controller: _query,
+                  style: MuText.body,
+                  cursorColor: MuColors.ink1,
+                  onChanged: (_) => setState(() {}),
+                  textInputAction: TextInputAction.search,
+                  decoration: InputDecoration(
+                    filled: true,
+                    fillColor: MuColors.bg2,
+                    hintText: 'Search models',
+                    hintStyle: MuText.body.copyWith(color: MuColors.ink3),
+                    contentPadding: const EdgeInsets.symmetric(vertical: MuSpace.x3),
+                    prefixIcon: Icon(Icons.search_rounded, size: MuIcon.md, color: MuColors.ink3),
+                    suffixIcon: _query.text.isEmpty ? null : MuIconButton(icon: Icons.close_rounded, label: 'Clear search', size: MuIcon.md, onPressed: () => setState(_query.clear)),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(MuSpace.x6), borderSide: BorderSide.none),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
       footer: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (c != null && c.efforts.isNotEmpty) ...[
+            const SectionLabel('Effort'),
+            const SizedBox(height: MuSpace.x2),
+            MuSegmented<String>(
+              options: [for (final e in c.efforts) (e, effortLabel(e))],
+              value: _effort,
+              spoken: (l) => 'Effort $l${effortLabel(_effort) == l ? ', selected' : ''}',
+              onChanged: running ? null : (e) => setState(() => _effort = e),
+            ),
+            const SizedBox(height: MuSpace.x3),
+          ],
           if (_error.isNotEmpty && c != null)
             Padding(
               padding: const EdgeInsets.only(bottom: MuSpace.x3),
@@ -123,136 +217,88 @@ class _StageModelSheetState extends State<_StageModelSheet> {
           ),
         ],
       ),
-      child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: MuSpace.x4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('$role  ·  now ${widget.node.model}${widget.node.effort.isEmpty ? '' : ' · ${widget.node.effort}'}', style: MuText.caption),
-                  if (running)
-                    Container(
-                      margin: const EdgeInsets.only(top: MuSpace.x3),
-                      padding: const EdgeInsets.all(MuSpace.x3),
-                      decoration: muSurface(MuLevel.raised, border: MuColors.warnLine),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(Icons.lock_outline_rounded, size: 16, color: MuColors.warn),
-                          const SizedBox(width: MuSpace.x2),
-                          Expanded(
-                            child: Text(
-                              'A run is active, so the desktop will not change models now. Wait for it to finish or stop it.',
-                              style: MuText.bodySmall,
-                            ),
-                          ),
-                        ],
+      child: _loading
+          ? const Padding(padding: EdgeInsets.all(MuSpace.x8), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+          : c == null
+              ? Padding(
+                  padding: const EdgeInsets.all(MuSpace.x4),
+                  child: Column(
+                    children: [
+                      Text(_error, style: MuText.bodySmall, textAlign: TextAlign.center),
+                      const SizedBox(height: MuSpace.x2),
+                      MuButton(label: 'Retry', onPressed: _load),
+                    ],
+                  ),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final m in agents) row(m, about: 'Answers easy things itself and finds the right AI for the rest.'),
+                    for (final p in makers) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(MuSpace.x5, MuSpace.x4, MuSpace.x5, MuSpace.x1),
+                        child: SectionLabel(_providerName(p)),
                       ),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(height: MuSpace.x2),
-            _loading
-                  ? Padding(
-                      padding: const EdgeInsets.all(MuSpace.x8),
-                      child: Center(child: CircularProgressIndicator(strokeWidth: 2, color: MuColors.signal)),
-                    )
-                  : Padding(
-                      padding: const EdgeInsets.fromLTRB(MuSpace.x4, MuSpace.x2, MuSpace.x4, 0),
-                      child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (c == null)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: MuSpace.x4),
-                            child: Column(
-                              children: [
-                                Text(_error, style: MuText.bodySmall, textAlign: TextAlign.center),
-                                const SizedBox(height: MuSpace.x2),
-                                MuButton(label: 'Retry', onPressed: _load),
-                              ],
-                            ),
-                          )
-                        else ...[
-                          const SectionLabel('Effort'),
-                          const SizedBox(height: MuSpace.x2),
-                          Wrap(
-                            spacing: MuSpace.x2,
-                            runSpacing: MuSpace.x2,
-                            children: [
-                              for (final e in c.efforts)
-                                MuChip(
-                                  label: effortLabel(e),
-                                  selected: _effort == e,
-                                  semanticLabel: 'Effort ${effortLabel(e)}${_effort == e ? ', selected' : ''}',
-                                  onTap: running ? null : () => setState(() => _effort = e),
-                                ),
-                            ],
-                          ),
-                          for (final p in providers) ...[
-                            const SizedBox(height: MuSpace.x4),
-                            SectionLabel(_providerName(p)),
-                            const SizedBox(height: MuSpace.x1),
-                            for (final m in c.models.where((m) => m.provider == p))
-                              _ModelRow(
-                                model: m,
-                                selected: m.id == _modelId,
-                                enabled: !running,
-                                onTap: () => setState(() => _modelId = m.id),
-                              ),
-                          ],
-                        ],
-                      ],
-                    ),
-            ),
-          ],
-      ),
+                      for (final m in groups[p]!) row(m),
+                    ],
+                    if (agents.isEmpty && groups.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(MuSpace.x6),
+                        child: Text('No model matches.', textAlign: TextAlign.center, style: MuText.bodySmall),
+                      ),
+                  ],
+                ),
     );
   }
 
   static String _providerName(String p) => switch (providerOf(p)) {
         'claude' => 'Claude',
-        'openai' => 'Codex (OpenAI)',
+        'openai' => 'Codex',
         'gemini' => 'Gemini',
         'grok' => 'Grok',
-        _ => p.isEmpty ? 'Other' : p,
+        _ => p == 'local' ? 'On this PC' : (p.isEmpty ? 'Other' : p),
       };
 }
 
 class _ModelRow extends StatelessWidget {
-  const _ModelRow({required this.model, required this.selected, required this.enabled, required this.onTap});
+  const _ModelRow({super.key, required this.model, required this.about, required this.selected, required this.enabled, required this.onTap});
   final ModelOption model;
+  final String about;
   final bool selected, enabled;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Pressable(
-      radius: MuRadius.sm,
-      selected: selected,
-      semanticLabel: '${model.name.isEmpty ? model.id : model.name}${selected ? ', selected' : ''}',
-      onTap: enabled ? onTap : null,
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(vertical: MuSpace.x2),
-        child: Row(
-          children: [
-            ProviderMark(provider: model.provider, model: model.id, size: 16),
-            const SizedBox(width: MuSpace.x3),
-            Expanded(
-              child: Text(
-                model.name.isEmpty ? model.id : model.name,
-                style: MuText.body.copyWith(color: selected ? MuColors.ink1 : MuColors.ink2, fontWeight: selected ? FontWeight.w500 : FontWeight.w400),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+    final name = model.name.isEmpty ? model.id : model.name;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: MuSpace.x2),
+      child: Pressable(
+        radius: MuRadius.md,
+        selected: selected,
+        semanticLabel: '$name${selected ? ', selected' : ''}',
+        onTap: enabled ? onTap : null,
+        child: Container(
+          width: double.infinity,
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
+          decoration: BoxDecoration(color: selected ? MuColors.bg3 : null, borderRadius: MuRadius.rMd),
+          child: Row(
+            children: [
+              ProviderMark(provider: model.provider, model: model.id, name: model.name, size: MuIcon.md),
+              const SizedBox(width: MuSpace.x3),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(name, style: selected || about.isNotEmpty ? MuText.headline : MuText.body.copyWith(height: 1.3), maxLines: 1, overflow: TextOverflow.ellipsis),
+                    if (about.isNotEmpty) Text(about, style: MuText.caption.copyWith(color: MuColors.ink2)),
+                  ],
+                ),
               ),
-            ),
-            if (selected) Icon(Icons.check_rounded, size: 20, color: MuColors.ink1),
-          ],
+              if (selected) ...[const SizedBox(width: MuSpace.x2), Icon(Icons.check_rounded, size: MuIcon.md, color: MuColors.ink1)],
+            ],
+          ),
         ),
       ),
     );

@@ -8,16 +8,20 @@ import '../motion.dart';
 import '../theme.dart';
 import '../widgets/chat_extras.dart';
 import '../widgets/common.dart';
+import '../widgets/live_clock.dart';
 import '../widgets/session_actions.dart';
 import '../widgets/pressable.dart';
 import 'markdown_parser.dart';
 
 /// Renders markdown. While a reply streams, only its last blocks are parsed and built again.
 class MarkdownView extends StatefulWidget {
-  const MarkdownView({super.key, required this.data, this.style});
+  const MarkdownView({super.key, required this.data, this.style, this.caret = false});
 
   final String data;
   final TextStyle? style;
+
+  /// The text is still being written: a caret blinks right after its last word.
+  final bool caret;
 
   /// Test hook: number of times any [MarkdownView] parsed its body.
   @visibleForTesting
@@ -75,30 +79,45 @@ class _MarkdownViewState extends State<MarkdownView> {
     final old = _built;
     _built = Map.identity();
     final kids = <Widget>[];
+    final end = widget.caret ? _doc.blocks.lastOrNull : null;
     for (final b in _doc.blocks) {
       if (kids.isNotEmpty) kids.add(const SizedBox(height: MuSpace.x2));
-      var hit = old.remove(b) ?? _built[b];
+      // The block with the caret in it is built anew, and once more when it is no longer the last.
+      final inside = identical(b, end) && _takesCaret(b);
+      var hit = inside || identical(b, _carried) ? null : old.remove(b) ?? _built[b];
       if (hit == null) {
         _recs = [];
+        _caretHere = inside;
         hit = (_block(context, b, _base), _recs);
+        _caretHere = false;
       }
       _built[b] = hit;
       kids.add(hit.$1);
     }
+    _carried = end != null && _takesCaret(end) ? end : null;
+    if (widget.caret && _carried == null) kids.add(const Padding(padding: EdgeInsets.only(top: MuSpace.x2), child: StreamCaret()));
     _forget(old);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: kids);
   }
 
+  /// The block that was built with the caret in it.
+  MdBlock? _carried;
+
+  /// Whether the text being built ends with the caret.
+  bool _caretHere = false;
+
+  static bool _takesCaret(MdBlock b) => b is MdParagraph || b is MdHeading || (b is MdList && b.items.isNotEmpty && b.items.last.children.isEmpty);
+
   Widget _block(BuildContext context, MdBlock b, TextStyle base) {
     switch (b) {
       case MdParagraph():
-        return Text.rich(_rich(context, b.spans, base), softWrap: true);
+        return Text.rich(_rich(context, b.spans, base, caret: _caretHere), softWrap: true);
       case MdHeading():
         final size = switch (b.level) { 1 => 20.0, _ => 15.0 }; // title role / body role, no half-steps
         final hs = base.copyWith(fontSize: size, fontWeight: FontWeight.w500, height: 1.3, letterSpacing: 0);
         return Padding(
           padding: const EdgeInsets.only(top: MuSpace.x1),
-          child: Text.rich(_rich(context, b.spans, hs)),
+          child: Text.rich(_rich(context, b.spans, hs, caret: _caretHere)),
         );
       case MdCode():
         if (b.lang == 'mu_research_plan') return ResearchPlanCard(b.code);
@@ -180,7 +199,7 @@ class _MarkdownViewState extends State<MarkdownView> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text.rich(_rich(context, it.spans, base)),
+                    Text.rich(_rich(context, it.spans, base, caret: _caretHere && i == l.items.length - 1)),
                     for (final c in it.children)
                       Padding(padding: const EdgeInsets.only(top: MuSpace.x1), child: _block(context, c, base)),
                   ],
@@ -194,7 +213,7 @@ class _MarkdownViewState extends State<MarkdownView> {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: rows);
   }
 
-  TextSpan _rich(BuildContext context, List<MdSpan> spans, TextStyle base) {
+  TextSpan _rich(BuildContext context, List<MdSpan> spans, TextStyle base, {bool caret = false}) {
     final kids = <InlineSpan>[];
     for (final s in spans) {
       var st = const TextStyle();
@@ -220,6 +239,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       }
       kids.add(TextSpan(text: s.text, style: st, recognizer: rec, semanticsLabel: url != null ? '${s.text}, link' : null));
     }
+    if (caret) kids.add(const WidgetSpan(alignment: PlaceholderAlignment.middle, child: Padding(padding: EdgeInsets.only(left: 3), child: StreamCaret())));
     return TextSpan(style: base, children: kids);
   }
 }
@@ -282,9 +302,8 @@ class _CodeBlock extends StatelessWidget {
       decoration: BoxDecoration(
         color: MuColors.bg1,
         borderRadius: MuRadius.rMd,
-        border: Border.all(color: MuColors.lineStrong),
       ),
-      foregroundDecoration: muEdge(),
+      foregroundDecoration: muEdge(radius: MuRadius.md),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -306,7 +325,7 @@ class _CodeBlock extends StatelessWidget {
                   onTap: () => copyWithToast(context, code, what: 'Code copied'),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: MuSpace.x3, vertical: MuSpace.x2),
-                    child: Icon(Icons.copy_rounded, size: 16, color: MuColors.ink2),
+                    child: Icon(Icons.copy_rounded, size: MuIcon.sm, color: MuColors.ink2),
                   ),
                 ),
               ],

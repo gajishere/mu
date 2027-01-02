@@ -1,13 +1,15 @@
 /// Design tokens for the phone remote. They follow the desktop (`palette.rs`, `primitives.rs`): near-black (or
 /// warm paper) base, hairline borders, one ink, and colour only where it means something.
 ///
-/// Colour rule: ink ([MuColors.primary]) = the primary action (Send, Approve, confirm). [MuColors.signal] = "needs
-/// you" or "live" (streaming caret, running dot, attention badges); like the desktop's Monochrome accent it is ink
-/// too, so state is always also said in words. Amber [MuColors.warn] = queued / waiting / offline / approaching a
+/// Colour rule: ink ([MuColors.primary]) = the primary action (Send, Approve, confirm). [MuColors.signal] = live
+/// (streaming caret, running dot); like the desktop's Monochrome accent it is ink. [MuColors.attention], the cat's
+/// pink-red eye, always filled = needs you. State is always also said in words. Amber [MuColors.warn] = queued / waiting / offline / approaching a
 /// limit. Rose [MuColors.danger] (always with an icon) = failed / dangerous / over a limit.
 ///
-/// Surface rule: a card is `bg0` with a `lineStrong` border and a `bg1` header band ([MuCard]); badges have a soft
-/// fill and no border; rows inside a card are split by a hairline, never by nested bordered cards.
+/// Surface rule: rows that belong together sit in one [MuGroup] (`bg1`, hairline border, `lg` corners), split by
+/// hairlines; never a card in a card. Decision cards float ([MuLevel.floating]). Badges have a soft fill, no border.
+///
+/// Sizes: spacing [MuSpace], corners [MuRadius], icons [MuIcon], text [MuText]. Nothing in between.
 library;
 
 
@@ -28,6 +30,8 @@ class _Palette {
     required this.signal,
     required this.signalSoft,
     required this.onSignal,
+    required this.attention,
+    required this.onAttention,
     required this.ok,
     required this.warn,
     required this.warnLine,
@@ -43,7 +47,7 @@ class _Palette {
     required this.added,
     required this.addedSoft,
   });
-  final Color bg0, bg1, bg2, bg3, line, lineStrong, ink1, ink2, ink3, signal, signalSoft, onSignal, ok, warn, warnLine, danger, dangerSoft, dangerLine, link, think, ask, claude, openai, gemini, added, addedSoft;
+  final Color bg0, bg1, bg2, bg3, line, lineStrong, ink1, ink2, ink3, signal, signalSoft, onSignal, attention, onAttention, ok, warn, warnLine, danger, dangerSoft, dangerLine, link, think, ask, claude, openai, gemini, added, addedSoft;
 }
 
 /// The desktop's Obsidian Charcoal theme with its white (Monochrome) accent, value for value (`palette.rs`).
@@ -60,6 +64,8 @@ const _dark = _Palette(
   signal: Color(0xFFF3F2EE),
   signalSoft: Color(0x24F3F2EE),
   onSignal: Color(0xFF161618),
+  attention: Color(0xFFF75275),
+  onAttention: Color(0xFF161618),
   ok: Color(0xFF8CE990),
   warn: Color(0xFFFBBF24),
   warnLine: Color(0x44FBBF24),
@@ -90,6 +96,8 @@ const _light = _Palette(
   signal: Color(0xFF18181B),
   signalSoft: Color(0x1C18181B),
   onSignal: Color(0xFFFFFFFF),
+  attention: Color(0xFFC8123B),
+  onAttention: Color(0xFFFFFFFF),
   ok: Color(0xFF166534),
   warn: Color(0xFF7F3B0C),
   warnLine: Color(0x557F3B0C),
@@ -132,6 +140,10 @@ abstract final class MuColors {
   static Color get signal => _p.signal;
   static Color get signalSoft => _p.signalSoft;
   static Color get onSignal => _p.onSignal;
+
+  /// Something waits for the user.
+  static Color get attention => _p.attention;
+  static Color get onAttention => _p.onAttention;
   static Color get ok => _p.ok;
   static Color get warn => _p.warn;
   static Color get warnLine => _p.warnLine;
@@ -171,15 +183,22 @@ abstract final class MuSpace {
 
 abstract final class MuRadius {
   static const double sm = 8;
-  static const double md = 10;
-  static const double lg = 14;
+  static const double md = 12;
+  static const double lg = 16;
 
   /// Menus, the message box, and the top of a sheet.
-  static const double xl = 22;
+  static const double xl = 24;
   static const double sheet = 28;
   static BorderRadius get rSm => BorderRadius.circular(sm);
   static BorderRadius get rMd => BorderRadius.circular(md);
   static BorderRadius get rLg => BorderRadius.circular(lg);
+}
+
+/// In a line of text, in a row, and alone in a button.
+abstract final class MuIcon {
+  static const double sm = 16;
+  static const double md = 20;
+  static const double lg = 24;
 }
 
 abstract final class MuMotion {
@@ -238,6 +257,9 @@ abstract final class MuText {
     fontFamilyFallback: const ['monospace'],
   );
 
+  /// Paths and commands inside a row.
+  static TextStyle get monoSmall => mono.copyWith(fontSize: 12, height: 1.4, color: MuColors.ink2);
+
   // Derived (no new sizes).
   /// Body size, medium: card titles, row titles.
   static TextStyle get headline => TextStyle(
@@ -250,14 +272,14 @@ abstract final class MuText {
   );
   static TextStyle get bodySmall => TextStyle(fontFamily: ui, fontSize: 13, height: 1.45, letterSpacing: 0, color: MuColors.ink2);
 
-  /// Section label (rendered upper-case by [SectionLabel]).
+  /// Section label ([SectionLabel]).
   static TextStyle get overline => TextStyle(
     fontFamily: ui,
-    fontSize: 11.5,
-    height: 1.2,
-    fontWeight: FontWeight.w500,
-    letterSpacing: 0.4,
-    color: MuColors.ink3,
+    fontSize: 13,
+    height: 1.3,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0,
+    color: MuColors.ink2,
   );
   static TextStyle get tabular => TextStyle(
     fontFamily: ui,
@@ -272,16 +294,16 @@ abstract final class MuText {
 enum MuLevel { base, raised, floating }
 
 /// Foreground outline for a card whose content has its own fill: that fill would cover the border at the corners.
-BoxDecoration muEdge({double radius = MuRadius.md, Color? border}) => BoxDecoration(
+BoxDecoration muEdge({double radius = MuRadius.lg, Color? border}) => BoxDecoration(
       borderRadius: BorderRadius.circular(radius),
-      border: Border.all(color: border ?? MuColors.lineStrong),
+      border: Border.all(color: border ?? MuColors.line),
     );
 
 /// Layered surface decoration (base / raised / floating). `floating` is reserved for decision cards
 /// (approval, question); it carries a soft shadow on dark.
 BoxDecoration muSurface(
   MuLevel level, {
-  double radius = MuRadius.md,
+  double radius = MuRadius.lg,
   Color? border,
   Color? fill,
 }) {
@@ -294,9 +316,9 @@ BoxDecoration muSurface(
       );
     case MuLevel.raised:
       return BoxDecoration(
-        color: fill ?? MuColors.bg0,
+        color: fill ?? MuColors.bg1,
         borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: border ?? MuColors.lineStrong),
+        border: Border.all(color: border ?? MuColors.line),
       );
     case MuLevel.floating:
       return BoxDecoration(
@@ -379,16 +401,6 @@ ThemeData buildMuTheme() {
       ),
       trackOutlineColor: WidgetStateProperty.resolveWith(
         (s) => s.contains(WidgetState.selected) ? MuColors.ink1 : MuColors.lineStrong,
-      ),
-    ),
-    segmentedButtonTheme: SegmentedButtonThemeData(
-      style: ButtonStyle(
-        minimumSize: const WidgetStatePropertyAll(Size(48, 48)),
-        textStyle: WidgetStatePropertyAll(MuText.label),
-        side: WidgetStatePropertyAll(BorderSide(color: MuColors.lineStrong)),
-        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: MuRadius.rSm)),
-        backgroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? MuColors.bg3 : MuColors.bg0),
-        foregroundColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected) ? MuColors.ink1 : MuColors.ink2),
       ),
     ),
     checkboxTheme: CheckboxThemeData(

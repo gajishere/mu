@@ -11,7 +11,6 @@ import 'package:mu_mobile/transport/scheduler.dart';
 import 'package:mu_mobile/ui/app.dart';
 import 'package:mu_mobile/ui/format.dart';
 import 'package:mu_mobile/ui/material.dart';
-import 'package:mu_mobile/ui/screens/changes_screen.dart';
 import 'package:mu_mobile/ui/screens/models_screen.dart';
 import 'package:mu_mobile/ui/screens/squad_screen.dart';
 
@@ -238,7 +237,7 @@ void main() {
       await _shot(t, 'chat_running$suffix');
       await tab(t, 'Changes');
       await _shot(t, 'changes$suffix');
-      await t.tap(find.byType(DiffCounts).first);
+      await t.tap(find.text('settings.rs'));
       await settle(t);
       await _shot(t, 'diff$suffix');
       await rig.shutdown(t);
@@ -437,5 +436,180 @@ void main() {
     await rig.status(t, 'error', kind: 'auth', retryable: false, error: 'rejected');
     await _shot(t, 'needs_repair');
     await rig.shutdown(t);
+  });
+
+  // -- states the fixtures do not have ------------------------------------------------------------------------------
+
+  Map<String, dynamic> manySessions() {
+    final snap = cloneMap(fixture('snapshot_idle'));
+    Map<String, dynamic> s(String id, String title, String at, [Map<String, dynamic> more = const {}]) => {
+          'id': id, 'title': title, 'project': 'shop', 'branch': 'main', 'running': false, 'status': 'idle',
+          'updated_at': at, 'pinned': false, 'archived': false, 'needs_input': false, 'chat': false, 'mode': 'build', ...more,
+        };
+    const today = '2026-01-01T12:00:00Z', before = '2025-12-31T12:00:00Z', old = '2025-12-20T12:00:00Z';
+    snap['sessions'] = [
+      s('n1', 'Release checklist', today, {'status': 'needs_approval', 'needs_input': true, 'project': 'mu'}),
+      s('n2', 'Pick a payment provider for the new checkout page', today, {'status': 'needs_input', 'needs_input': true}),
+      s('r1', 'Refactor settings page', today, {'running': true, 'status': 'running', 'project': 'mu', 'branch': 'settings'}),
+      s('r2', 'Write the missing tests', today, {'running': true, 'status': 'running', 'parent_id': 'a'}),
+      s('p', 'Weekly report', old, {'pinned': true, 'mode': 'research', 'project': 'notes', 'branch': ''}),
+      s('a', 'New checkout page', today, {'status': 'done'}),
+      s('b', 'Fix the flaky login test', today, {'parent_id': 'a', 'status': 'done'}),
+      s('b2', 'Update the docs', today, {'parent_id': 'a'}),
+      s('c', 'Names for a cat', today, {'chat': true, 'mode': 'chat', 'project': '', 'branch': ''}),
+      s('d', 'Which database', before, {'mode': 'research'}),
+      s('e', 'Plan the mobile release', before, {'mode': 'plan', 'project': 'mu', 'status': 'done'}),
+      for (var i = 0; i < 20; i++) s('o$i', 'Older session ${i + 1}', old),
+      s('z', 'Old experiment', old, {'archived': true}),
+    ];
+    return snap;
+  }
+
+  /// A run with everything the deck can show: steps, a check, messages that wait.
+  Map<String, dynamic> busyChat() {
+    final snap = cloneMap(fixture('snapshot_running'));
+    (snap['active_session'] as Map<String, dynamic>).addAll({
+      'check': {'state': 'passed', 'command': 'npm test', 'headline': '128 tests passed', 'stale': false},
+      'held': [
+        {'id': 'h1', 'text': 'Also add a test for the dark look', 'attachments': 0, 'truncated': false},
+        {'id': 'h2', 'text': 'And update the changelog', 'attachments': 1, 'truncated': false},
+      ],
+    });
+    return snap;
+  }
+
+  Map<String, dynamic> withMuAgent() {
+    final snap = cloneMap(fixture('snapshot_idle'));
+    final lead = ((snap['active_session'] as Map)['nodes'] as List).first as Map;
+    lead['lead_model'] = lead['model'];
+    lead['model'] = 'mu Agent';
+    lead['provider'] = 'mu';
+    return snap;
+  }
+
+  void catalog(Rig r) => r.fake.responder = (a, p) {
+        if (a != 'models') return null;
+        final data = cloneMap((fixture('replies')['models'] as Map).cast<String, dynamic>());
+        (data['models'] as List).addAll([
+          {'id': 'local/nemotron-3.5-bolt', 'name': 'Nemotron 3.5 Bolt', 'provider': 'local'},
+          {'id': 'local/qwen3.5-9b', 'name': 'Qwen3.5 9B', 'provider': 'local'},
+        ]);
+        return Reply(ok: true, data: data);
+      };
+
+  void paper(Rig r) => r.core.appearance.value = Brightness.light;
+
+  for (final light in [false, true]) {
+    final suffix = light ? '_light' : '';
+    testWidgets('sessions, many$suffix', (t) async {
+      final rig = await open(t, '', snapshot: manySessions(), session: false, setup: light ? paper : null);
+      await _shot(t, 'home_many$suffix');
+      if (!light) {
+        final list = find.byType(ListView);
+        await t.drag(list, const Offset(0, -500));
+        await settle(t);
+        await _shot(t, 'home_many_scrolled');
+        await t.fling(list, const Offset(0, -5000), 9000);
+        for (var i = 0; i < 8; i++) {
+          await settle(t);
+        }
+        expect(t.getRect(find.text('Archived (1)')).bottom, lessThan(t.getRect(find.byTooltip('New session')).top));
+        await _shot(t, 'home_many_end');
+      }
+      await rig.shutdown(t);
+    });
+    testWidgets('models with mu Agent$suffix', (t) async {
+      final rig = await open(t, '', snapshot: withMuAgent(), setup: (r) {
+        catalog(r);
+        if (light) paper(r);
+      });
+      unawaited(ModelsScreen.open(t.element(find.byType(TabBar))));
+      await _shot(t, 'models_mu_agent$suffix');
+      await t.tap(find.bySemanticsLabel(RegExp('^Lead: ')));
+      await settle(t);
+      await _shot(t, 'model_sheet$suffix');
+      await rig.shutdown(t);
+    });
+  }
+
+  testWidgets('sessions: searching, and nothing found', (t) async {
+    final rig = await open(t, '', snapshot: manySessions(), session: false);
+    await t.tap(find.byType(TextField));
+    await _shot(t, 'home_search');
+    await t.enterText(find.byType(TextField), 'zebra');
+    await _shot(t, 'home_search_none');
+    await rig.shutdown(t);
+  });
+
+  testWidgets('no sessions yet', (t) async {
+    final rig = await open(t, '', snapshot: cloneMap(fixture('snapshot_idle'))..['sessions'] = <dynamic>[], session: false);
+    await _shot(t, 'home_empty');
+    await rig.shutdown(t);
+  });
+
+  testWidgets('session drawer', (t) async {
+    final snap = manySessions();
+    (snap['active_session'] as Map<String, dynamic>)['id'] = snap['active_session_id'] = 'a';
+    final rig = await open(t, '', snapshot: snap);
+    await t.tap(find.bySemanticsLabel(RegExp('Switch session')).first);
+    await settle(t);
+    await _shot(t, 'drawer');
+    await rig.shutdown(t);
+  });
+
+  testWidgets('a local model is the choice', (t) async {
+    final snap = withMuAgent();
+    (((snap['active_session'] as Map)['nodes'] as List).first as Map<String, dynamic>).addAll({'model': 'Qwen3.5 9B', 'provider': 'local', 'lead_model': ''});
+    final rig = await open(t, '', snapshot: snap, setup: catalog);
+    unawaited(ModelsScreen.open(t.element(find.byType(TabBar))));
+    await settle(t);
+    await t.tap(find.bySemanticsLabel(RegExp('^Lead: ')));
+    await _shot(t, 'model_sheet_local');
+    await rig.shutdown(t);
+  });
+
+  testWidgets('chat with steps, check and waiting messages, closed and open', (t) async {
+    final rig = await open(t, '', snapshot: busyChat());
+    await _shot(t, 'chat_deck');
+    await t.tap(find.bySemanticsLabel(RegExp('^Steps, ')));
+    await _shot(t, 'chat_deck_steps');
+    Navigator.of(t.element(find.byType(TabBar))).pop();
+    await settle(t);
+    await t.tap(find.bySemanticsLabel(RegExp('messages waiting')));
+    await _shot(t, 'chat_deck_waiting');
+    await rig.shutdown(t);
+  });
+
+  testWidgets('settings and workers on paper', (t) async {
+    final rig = await open(t, 'snapshot_running', backend: TestBackend(), setup: paper);
+    await tab(t, 'Workers');
+    await t.tap(find.text('Coder #1'));
+    await _shot(t, 'squad_light');
+    Navigator.of(t.element(find.byType(TabBar))).pop();
+    await settle(t);
+    await t.tap(find.byIcon(Icons.settings_outlined).first);
+    await _shot(t, 'settings_light');
+    await rig.shutdown(t);
+  });
+
+  testWidgets('a narrow phone, and large text', (t) async {
+    for (final (name, scale) in [('360', 1.0), ('large_text', 1.3)]) {
+      final rig = await open(t, '', snapshot: busyChat(), size: const Size(360, 780), textScale: scale);
+      await _shot(t, 'chat_$name');
+      await tab(t, 'Workers');
+      await _shot(t, 'squad_$name');
+      await rig.shutdown(t);
+      final home = await open(t, '', snapshot: manySessions(), size: const Size(360, 780), textScale: scale, session: false, backend: TestBackend());
+      await _shot(t, 'home_$name');
+      await t.tap(find.byIcon(Icons.settings_outlined).first);
+      await _shot(t, 'settings_$name');
+      await home.shutdown(t);
+      final models = await open(t, '', snapshot: withMuAgent(), size: const Size(360, 780), textScale: scale, setup: catalog);
+      unawaited(ModelsScreen.open(t.element(find.byType(TabBar))));
+      await settle(t);
+      await t.tap(find.bySemanticsLabel(RegExp('^Lead: ')));
+      await _shot(t, 'model_sheet_$name');
+      await models.shutdown(t);
+    }
   });
 }

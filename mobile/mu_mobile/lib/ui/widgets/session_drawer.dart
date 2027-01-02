@@ -9,7 +9,6 @@ import '../screens/session_screen.dart';
 import '../screens/settings_screen.dart';
 import '../theme.dart';
 import 'common.dart';
-import 'live_clock.dart';
 import 'pressable.dart';
 import 'session_actions.dart';
 
@@ -57,20 +56,23 @@ class SessionDrawer extends StatelessWidget {
               builder: (context, all, _) {
                 final shown = visibleSessions(all);
                 final asking = shown.where(sessionNeedsYou);
-                return ListView(
+                final rows = [for (final s in asking) (s, false), ...nestSessions(shown.where((s) => !sessionNeedsYou(s)).toList())];
+                return ListView.builder(
                   padding: const EdgeInsets.symmetric(horizontal: MuSpace.x2),
-                  children: [
-                    for (final (s, child) in [for (final s in asking) (s, false), ...nestSessions(shown.where((s) => !sessionNeedsYou(s)).toList())])
-                      _Row(
-                        s,
-                        child: child,
-                        here: s.id == current,
-                        onTap: () {
-                          close();
-                          if (s.id != current) SessionScreen.swap(context, s.id);
-                        },
-                      ),
-                  ],
+                  itemCount: rows.length,
+                  itemBuilder: (_, i) {
+                    final (s, child) = rows[i];
+                    return _Row(
+                      s,
+                      child: child,
+                      last: i + 1 == rows.length || !rows[i + 1].$2,
+                      here: s.id == current,
+                      onTap: () {
+                        close();
+                        if (s.id != current) SessionScreen.swap(context, s.id);
+                      },
+                    );
+                  },
                 );
               },
             ),
@@ -98,9 +100,9 @@ class SessionDrawer extends StatelessWidget {
 }
 
 class _Row extends StatelessWidget {
-  const _Row(this.s, {required this.child, required this.here, required this.onTap});
+  const _Row(this.s, {required this.child, required this.last, required this.here, required this.onTap});
   final SessionSummary s;
-  final bool child, here;
+  final bool child, last, here;
   final VoidCallback onTap;
 
   @override
@@ -108,34 +110,34 @@ class _Row extends StatelessWidget {
     final asks = sessionNeedsYou(s);
     final title = s.title.isEmpty ? 'Untitled session' : s.title;
     final place = sessionPlace(s);
-    final state = asks ? 'needs you' : (s.running ? 'running' : '');
+    final state = asks ? 'needs you' : sessionWord(s).toLowerCase();
+    final row = Container(
+      width: double.infinity,
+      padding: EdgeInsets.fromLTRB(child ? MuSpace.x3 + 30 : MuSpace.x3, MuSpace.x3, MuSpace.x3, MuSpace.x3),
+      decoration: BoxDecoration(color: here ? MuColors.bg2 : null, borderRadius: MuRadius.rLg),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SessionSign(s),
+          const SizedBox(width: MuSpace.x3),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: MuText.headline.copyWith(fontWeight: here || asks ? FontWeight.w600 : FontWeight.w500), maxLines: 1, overflow: TextOverflow.ellipsis),
+                if (place.isNotEmpty) ...[const SizedBox(height: 2), Text(place, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis)],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
     return Pressable(
       radius: MuRadius.lg,
       selected: here,
       semanticLabel: [title, if (place.isNotEmpty) place, if (state.isNotEmpty) state].join(', '),
       onTap: onTap,
-      child: Container(
-        width: double.infinity,
-        padding: EdgeInsets.fromLTRB(child ? MuSpace.x8 : MuSpace.x3, MuSpace.x2 + 2, MuSpace.x3, MuSpace.x2 + 2),
-        decoration: BoxDecoration(color: here ? MuColors.bg2 : null, borderRadius: MuRadius.rLg),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: MuText.body.copyWith(height: 1.3), maxLines: 1, overflow: TextOverflow.ellipsis),
-                  if (place.isNotEmpty) Text(place, style: MuText.caption, maxLines: 1, overflow: TextOverflow.ellipsis),
-                ],
-              ),
-            ),
-            if (state.isNotEmpty) ...[
-              const SizedBox(width: MuSpace.x2),
-              asks ? const CountBadge(count: 1) : PulseDot(color: MuColors.signal, size: 7),
-            ],
-          ],
-        ),
-      ),
+      child: child ? BranchLine(last: last, x: MuSpace.x3 + 10, child: row) : row,
     );
   }
 }

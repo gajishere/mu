@@ -113,6 +113,8 @@ impl MuApp {
         let mut build = false;
         if let Some(s) = self.session_by_id_mut(&sid) {
             s.nodes = nodes;
+            // The parent's models were taken over, not the default for a new session.
+            (s.mu_agent, s.mu_agent_lead) = (false, None);
             s.title = task.title.clone();
             s.title_locked = true;
             s.parent_id = Some(root.clone());
