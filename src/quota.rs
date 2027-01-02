@@ -83,7 +83,7 @@ pub struct ProviderQuota {
     pub five_hour: Option<QuotaWindow>,
     #[serde(default)]
     pub weekly: Option<QuotaWindow>,
-    /// Only some Grok plans count by the month.
+    /// Grok (some plans) and OpenCode Go count by the month.
     #[serde(default)]
     pub monthly: Option<QuotaWindow>,
     #[serde(default)]
@@ -99,6 +99,7 @@ pub struct ProviderQuotas {
     pub openai: Option<ProviderQuota>,
     pub google: Option<ProviderQuota>,
     pub xai: Option<ProviderQuota>,
+    pub opencode: Option<ProviderQuota>,
 }
 
 /// A limit that, at the current pace, is used up before it resets.
@@ -221,6 +222,7 @@ impl ProviderQuotas {
             Provider::OpenAI => self.openai.as_ref(),
             Provider::Google => self.google.as_ref(),
             Provider::XAi => self.xai.as_ref(),
+            Provider::OpenCode => self.opencode.as_ref(),
             // The user's own hardware has no plan to run out of.
             Provider::Local => None,
         }
@@ -240,6 +242,7 @@ impl ProviderQuotas {
             Provider::OpenAI => self.openai = Some(quota),
             Provider::Google => self.google = Some(quota),
             Provider::XAi => self.xai = Some(quota),
+            Provider::OpenCode => self.opencode = Some(quota),
             Provider::Local => {}
         }
     }
@@ -608,8 +611,102 @@ pub async fn fetch_grok_quota(providers: &crate::config::ProviderSettings) -> Op
     result
 }
 
-/// Refreshes the quotas that cost no tokens to read (Gemini, Codex, Grok, and Claude's plan)
-/// at the same time.
+/// Parses OpenCode Go's `/inference/go/v1/usage` reply into 5-hour (`rolling`), weekly, and
+/// monthly quota windows.
+pub fn parse_opencode_usage(val: &Value) -> Option<ProviderQuota> {
+    let usage = val.get("usage")?;
+    let parse_win = |key: &str| -> Option<QuotaWindow> {
+        let w = usage.get(key)?;
+        let used_pct = (w.get("percent")?.as_f64()? as f32).clamp(0.0, 100.0);
+        let resets_at_unix = w
+            .get("resetsAt")
+            .and_then(|v| v.as_str())
+            .and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
+            .map(|dt| dt.timestamp())
+            .filter(|&t| t > 0);
+        Some(QuotaWindow { used_pct, resets_at_unix })
+    };
+    let five_hour = parse_win("rolling");
+    let weekly = parse_win("weekly");
+    let monthly = parse_win("monthly");
+    if five_hour.is_none() && weekly.is_none() && monthly.is_none() {
+        return None;
+    }
+    Some(ProviderQuota {
+        five_hour,
+        weekly,
+        monthly,
+        plan_label: Some("Go".into()),
+        updated_at_unix: chrono::Utc::now().timestamp(),
+    })
+}
+
+/// Rejects empty values and Pi's `!cmd` / `$VAR` templates so they are never executed or sent.
+fn clean_opencode_key(raw: &str) -> Option<String> {
+    let k = raw.trim();
+    if k.is_empty() || k.starts_with('!') || k.contains('$') {
+        return None;
+    }
+    Some(k.to_string())
+}
+
+/// Extracts the `opencode-go` API key from Pi's `auth.json` contents.
+fn parse_opencode_auth_key(raw: &str) -> Option<String> {
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let entry = val.get("opencode-go")?;
+    if entry.get("type").and_then(Value::as_str) != Some("api_key") {
+        return None;
+    }
+    clean_opencode_key(entry.get("key").and_then(Value::as_str)?)
+}
+
+/// Reads the OpenCode Go API key from Pi's `auth.json`, falling back to `OPENCODE_API_KEY`.
+fn read_opencode_api_key() -> Option<String> {
+    let path = crate::backend::pi::pi_agent_dir().join("auth.json");
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Some(key) = parse_opencode_auth_key(&raw) {
+            return Some(key);
+        }
+    }
+    std::env::var("OPENCODE_API_KEY").ok().and_then(|v| clean_opencode_key(&v))
+}
+
+/// Fetches OpenCode Go's usage windows via system `curl` (zero tokens spent).
+async fn fetch_opencode_quota() -> Option<ProviderQuota> {
+    if cfg!(test) {
+        return None;
+    }
+    let key = read_opencode_api_key()?;
+    let config = format!(
+        "url = {}\nheader = {}\nuser-agent = {}\n",
+        crate::local_ai::quoted("https://opencode.ai/inference/go/v1/usage"),
+        crate::local_ai::quoted(&format!("Authorization: Bearer {key}")),
+        crate::local_ai::quoted("mu-desktop"),
+    );
+    let mut cmd = build_cli_command("curl");
+    // `-q` first: no user config. No redirects, and the key stays on stdin (`-K -`).
+    cmd.args(["-q", "-sS", "--fail", "--proto", "=https", "--connect-timeout", "5", "-m", "10", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(config.as_bytes()).await.ok()?;
+    }
+    let out = tokio::time::timeout(Duration::from_secs(12), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: Value = serde_json::from_slice(&out.stdout).ok()?;
+    parse_opencode_usage(&val)
+}
+
+/// Refreshes the quotas that cost no tokens to read (Gemini, Codex, Grok, OpenCode Go, and
+/// Claude's plan) at the same time.
 /// A provider that did not answer is left out, so the caller keeps what it had.
 pub async fn refresh_cli_quotas(config: &MuConfig) -> Vec<(Provider, ProviderQuota)> {
     // Each of these goes online to its provider. The caller keeps what it had.
@@ -632,16 +729,23 @@ pub async fn refresh_cli_quotas(config: &MuConfig) -> Vec<(Provider, ProviderQuo
             None
         }
     };
-    let (google, openai, xai, anthropic) = tokio::join!(
+    let (google, openai, xai, anthropic, opencode) = tokio::join!(
         google,
         fetch_codex_quota(&config.providers.codex_bin),
         fetch_grok_quota(&config.providers),
-        claude
+        claude,
+        fetch_opencode_quota()
     );
-    [(Provider::Google, google), (Provider::OpenAI, openai), (Provider::XAi, xai), (Provider::Anthropic, anthropic)]
-        .into_iter()
-        .filter_map(|(p, q)| Some((p, q?)))
-        .collect()
+    [
+        (Provider::Google, google),
+        (Provider::OpenAI, openai),
+        (Provider::XAi, xai),
+        (Provider::Anthropic, anthropic),
+        (Provider::OpenCode, opencode),
+    ]
+    .into_iter()
+    .filter_map(|(p, q)| Some((p, q?)))
+    .collect()
 }
 
 #[cfg(test)]
@@ -807,5 +911,105 @@ Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z
         let q = parse_claude_rate_limit_event(&payload).expect("parsed claude quota");
         assert_eq!(q.five_hour.as_ref().unwrap().used_pct.round(), 6.0);
         assert_eq!(q.weekly.as_ref().unwrap().used_pct.round(), 21.0);
+    }
+
+    #[test]
+    fn parses_opencode_usage_windows_and_errors() {
+        let payload = json!({
+            "usage": {
+                "rolling": {"status": "ok", "percent": 12.5, "resetsAt": "2027-01-02T17:37:15.000Z"},
+                "weekly": {"status": "ok", "percent": 45, "resetsAt": "2027-01-04T00:00:00.000Z"},
+                "monthly": {"status": "ok", "percent": 120, "resetsAt": "2027-02-02T12:25:37.000Z"}
+            }
+        });
+        let q = parse_opencode_usage(&payload).expect("parsed opencode usage");
+        assert_eq!(q.plan_label.as_deref(), Some("Go"));
+        assert!(q.updated_at_unix > 0);
+        assert_eq!(q.five_hour.as_ref().unwrap().used_pct, 12.5);
+        assert_eq!(
+            q.five_hour.as_ref().unwrap().resets_at_unix,
+            Some(chrono::DateTime::parse_from_rfc3339("2027-01-02T17:37:15.000Z").unwrap().timestamp())
+        );
+        assert_eq!(q.weekly.as_ref().unwrap().used_pct, 45.0);
+        assert_eq!(
+            q.weekly.as_ref().unwrap().resets_at_unix,
+            Some(chrono::DateTime::parse_from_rfc3339("2027-01-04T00:00:00.000Z").unwrap().timestamp())
+        );
+        assert_eq!(q.monthly.as_ref().unwrap().used_pct, 100.0);
+        assert_eq!(
+            q.monthly.as_ref().unwrap().resets_at_unix,
+            Some(chrono::DateTime::parse_from_rfc3339("2027-02-02T12:25:37.000Z").unwrap().timestamp())
+        );
+
+        let partial = json!({
+            "usage": {
+                "rolling": {"status": "ok", "percent": 30, "resetsAt": "2027-01-02T17:37:15.000Z"},
+                "monthly": {"status": "ok", "percent": 50, "resetsAt": "2027-02-02T12:25:37.000Z"}
+            }
+        });
+        let q2 = parse_opencode_usage(&partial).expect("partial usage");
+        assert_eq!(q2.five_hour.as_ref().unwrap().used_pct, 30.0);
+        assert!(q2.weekly.is_none());
+        assert_eq!(q2.monthly.as_ref().unwrap().used_pct, 50.0);
+
+        assert!(parse_opencode_usage(&json!({"error": {}})).is_none());
+        assert!(parse_opencode_usage(&json!({"usage": {}})).is_none());
+    }
+
+    #[test]
+    fn opencode_quotas_stay_separate_and_old_cache_still_loads() {
+        let old: ProviderQuotas = serde_json::from_str(r#"{"anthropic":null,"openai":null,"google":null,"xai":null}"#).unwrap();
+        assert!(old.opencode.is_none());
+
+        let mut all = ProviderQuotas::default();
+        let oc = ProviderQuota {
+            five_hour: Some(QuotaWindow { used_pct: 25.0, resets_at_unix: Some(1_900_000_000) }),
+            plan_label: Some("Go".into()),
+            updated_at_unix: 10,
+            ..Default::default()
+        };
+        let claude = ProviderQuota {
+            five_hour: Some(QuotaWindow { used_pct: 80.0, resets_at_unix: Some(1_900_000_500) }),
+            plan_label: Some("Max".into()),
+            updated_at_unix: 20,
+            ..Default::default()
+        };
+        all.set(Provider::OpenCode, oc.clone());
+        all.set(Provider::Anthropic, claude.clone());
+        assert_eq!(all.get(Provider::OpenCode), Some(&oc));
+        assert_eq!(all.get(Provider::Anthropic), Some(&claude));
+        assert!(all.get(Provider::OpenAI).is_none());
+        assert!(all.get(Provider::Local).is_none());
+    }
+
+    #[test]
+    fn opencode_auth_key_reader_validates_type_and_rejects_templates() {
+        assert_eq!(
+            parse_opencode_auth_key(r#"{"opencode-go":{"type":"api_key","key":"  sk-test-123  "}}"#).as_deref(),
+            Some("sk-test-123")
+        );
+        assert_eq!(parse_opencode_auth_key(r#"{"opencode-go":{"type":"oauth","key":"sk-test-123"}}"#), None);
+        assert_eq!(parse_opencode_auth_key(r#"{"opencode-go":{"type":"api_key","key":"   "}}"#), None);
+        assert_eq!(parse_opencode_auth_key(r#"{"opencode-go":{"type":"api_key","key":"!echo secret"}}"#), None);
+        assert_eq!(parse_opencode_auth_key(r#"{"opencode-go":{"type":"api_key","key":"$OPENCODE_API_KEY"}}"#), None);
+        assert_eq!(parse_opencode_auth_key(r#"{"opencode-go":{"type":"api_key","key":"prefix-$VAR"}}"#), None);
+    }
+
+    #[test]
+    fn opencode_five_hour_limit_resets_at_uses_window_reset() {
+        use chrono::TimeZone as _;
+        let now = chrono::Local.with_ymd_and_hms(2027, 1, 2, 14, 0, 0).unwrap();
+        let reset = chrono::Local.with_ymd_and_hms(2027, 1, 2, 17, 0, 0).unwrap().timestamp();
+        let q = ProviderQuota {
+            five_hour: Some(QuotaWindow { used_pct: 100.0, resets_at_unix: Some(reset) }),
+            weekly: Some(QuotaWindow { used_pct: 20.0, resets_at_unix: Some(reset + 86_400) }),
+            monthly: Some(QuotaWindow { used_pct: 10.0, resets_at_unix: Some(reset + 10 * 86_400) }),
+            plan_label: Some("Go".into()),
+            updated_at_unix: now.timestamp(),
+        };
+        assert_eq!(
+            limit_resets_at("5-hour usage limit reached. Resets in 3 hours.", Some(&q), now),
+            Some(reset)
+        );
     }
 }

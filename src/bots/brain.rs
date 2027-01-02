@@ -75,8 +75,12 @@ pub(crate) fn call_with(config: &crate::config::MuConfig, bot: &Bot, system: &st
     let as_text = format!("{system}\n\nAnswer with one JSON object and nothing else, following this schema:\n{schema}");
     let _ = std::fs::create_dir_all(super::dir());
     let mut input = input.to_string();
-    // A local id may hold slashes of its own; it still runs through Pi, against its own server.
-    let provider = if bot.model.provider == Provider::Local { Some(Provider::Local) } else { provider };
+    // A local or OpenCode id may hold slashes of its own; both still run through Pi.
+    let provider = if matches!(bot.model.provider, Provider::Local | Provider::OpenCode) {
+        Some(bot.model.provider)
+    } else {
+        provider
+    };
     let (app, mut cmd) = match provider {
         Some(Provider::Local) => {
             let ext = crate::config::MuConfig::ensure_pi_local_extension().map_err(|e| e.to_string())?;

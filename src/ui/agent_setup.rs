@@ -98,14 +98,19 @@ impl ModelProviderFilter {
         }
     }
 
-    /// The filters to offer. "Local" only when there is a local model, or it is chosen already.
+    /// The filters to offer. "Local" and "OpenCode" only when there is such a model, or chosen already.
     pub fn options(self, models: &[ModelSpec]) -> Vec<Self> {
         let local = Self::Only(Provider::Local);
-        let any = self == local || models.iter().any(|m| m.provider == Provider::Local);
-        Self::all_options().into_iter().filter(|f| *f != local || any).collect()
+        let opencode = Self::Only(Provider::OpenCode);
+        let has_local = self == local || models.iter().any(|m| m.provider == Provider::Local);
+        let has_opencode = self == opencode || models.iter().any(|m| m.provider == Provider::OpenCode);
+        Self::all_options()
+            .into_iter()
+            .filter(|f| (*f != local || has_local) && (*f != opencode || has_opencode))
+            .collect()
     }
 
-    fn all_options() -> [Self; 6] {
+    fn all_options() -> [Self; 7] {
         [
             Self::All,
             Self::Only(Provider::Anthropic),
@@ -113,6 +118,7 @@ impl ModelProviderFilter {
             Self::Only(Provider::Google),
             Self::Only(Provider::XAi),
             Self::Only(Provider::Local),
+            Self::Only(Provider::OpenCode),
         ]
     }
 }
@@ -207,6 +213,13 @@ pub fn filter_agent_setup_models(
                     provider: Provider::Local,
                 });
             }
+        } else if filter == ModelProviderFilter::Only(Provider::OpenCode)
+            && !crate::model::is_opencode_id(trimmed)
+        {
+            entries.push(ModelPickerEntry::CustomId {
+                id: crate::model::opencode_id(trimmed),
+                provider: Provider::OpenCode,
+            });
         } else {
             let inferred = Provider::infer_from_model_id(trimmed).unwrap_or_else(|| match filter {
                 ModelProviderFilter::Only(p) => p,
@@ -1198,5 +1211,37 @@ mod tests {
         red_state.toggle_advanced(t0, fluid_reduced);
         assert!(!red_state.is_animating(t0, fluid_reduced));
         assert_eq!(red_state.advanced_progress(t0, fluid_reduced), 1.0);
+    }
+
+    #[test]
+    fn opencode_filter_visibility_and_custom_prefixing() {
+        let builtin = ModelSpec::catalog();
+        let oc_filter = ModelProviderFilter::Only(Provider::OpenCode);
+        assert!(!ModelProviderFilter::All.options(&builtin).contains(&oc_filter));
+        assert!(oc_filter.options(&builtin).contains(&oc_filter));
+
+        let mut with_oc = builtin.clone();
+        with_oc.push(ModelSpec::versioned(
+            "DeepSeek V4.1 Flash",
+            "opencode-go/deepseek-v4.1-flash",
+            Provider::OpenCode,
+        ));
+        assert!(ModelProviderFilter::All.options(&with_oc).contains(&oc_filter));
+
+        let typed = filter_agent_setup_models(
+            &with_oc,
+            oc_filter,
+            "glm-5.3-flash",
+            "",
+            false,
+            Provider::Anthropic,
+        );
+        assert_eq!(
+            typed.entries,
+            [ModelPickerEntry::CustomId {
+                id: "opencode-go/glm-5.3-flash".into(),
+                provider: Provider::OpenCode,
+            }]
+        );
     }
 }

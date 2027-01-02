@@ -92,7 +92,7 @@ pub fn resolve_lead_backend_for_provider(provider: Provider, config: &MuConfig) 
             }
         }
         Provider::XAi => LeadBackend::Grok,
-        Provider::Local => LeadBackend::Pi,
+        Provider::Local | Provider::OpenCode => LeadBackend::Pi,
     }
 }
 
@@ -109,7 +109,7 @@ fn infer_legacy_backend(provider: Provider, memory: &SessionMemory, config: &MuC
             .conversation_id_for_backend(LeadBackend::Agy)
             .map(|_| LeadBackend::Agy),
         Provider::XAi => Some(LeadBackend::Grok),
-        Provider::Local => Some(LeadBackend::Pi),
+        Provider::Local | Provider::OpenCode => Some(LeadBackend::Pi),
     };
     if let Some(b) = native_match {
         return b;
@@ -119,7 +119,7 @@ fn infer_legacy_backend(provider: Provider, memory: &SessionMemory, config: &MuC
     }
     match config.providers.engine {
         HarnessEngine::PiTokenEfficient => match provider {
-            Provider::OpenAI | Provider::Local => LeadBackend::Pi,
+            Provider::OpenAI | Provider::Local | Provider::OpenCode => LeadBackend::Pi,
             Provider::XAi => LeadBackend::Grok,
             Provider::Anthropic => {
                 if config.providers.claude_use_native_cli

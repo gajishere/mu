@@ -10,6 +10,8 @@ pub enum Provider {
     XAi,
     /// A model on a server of the user's own; see `local_ai`.
     Local,
+    /// OpenCode Go subscription models, run through Pi's `opencode-go` provider.
+    OpenCode,
 }
 
 /// `local/<server id>/<the model's id as the server calls it>`.
@@ -31,9 +33,36 @@ pub fn is_local_id(id: &str) -> bool {
     id.trim().get(..LOCAL_PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(LOCAL_PREFIX))
 }
 
+/// `opencode-go/<the model's id as Pi calls it>`.
+pub const OPENCODE_PREFIX: &str = "opencode-go/";
+
+pub fn opencode_id(model_id: &str) -> String {
+    format!("{OPENCODE_PREFIX}{model_id}")
+}
+
+/// Strips the `opencode-go/` prefix, returning Pi's raw model id.
+pub fn strip_opencode_id(id: &str) -> Option<&str> {
+    let id = id.trim();
+    is_opencode_id(id)
+        .then(|| &id[OPENCODE_PREFIX.len()..])
+        .filter(|rest| !rest.is_empty())
+}
+
+/// Ids like these belong to OpenCode Go even when the model name contains `claude`, `gpt`, etc.
+pub fn is_opencode_id(id: &str) -> bool {
+    id.trim().get(..OPENCODE_PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(OPENCODE_PREFIX))
+}
+
 impl Provider {
-    pub fn all() -> [Provider; 5] {
-        [Provider::Anthropic, Provider::OpenAI, Provider::Google, Provider::XAi, Provider::Local]
+    pub fn all() -> [Provider; 6] {
+        [
+            Provider::Anthropic,
+            Provider::OpenAI,
+            Provider::Google,
+            Provider::XAi,
+            Provider::Local,
+            Provider::OpenCode,
+        ]
     }
 
     pub fn label(&self) -> &'static str {
@@ -43,6 +72,7 @@ impl Provider {
             Provider::Google => "Google",
             Provider::XAi => "xAI",
             Provider::Local => "Local",
+            Provider::OpenCode => "OpenCode",
         }
     }
 
@@ -53,6 +83,7 @@ impl Provider {
             Provider::Google => "gemini",
             Provider::XAi => "grok",
             Provider::Local => "local",
+            Provider::OpenCode => "opencode",
         }
     }
 
@@ -64,6 +95,9 @@ impl Provider {
         }
         if is_local_id(&low) {
             return Some(Provider::Local);
+        }
+        if is_opencode_id(&low) {
+            return Some(Provider::OpenCode);
         }
         // "openrouter/x-ai/grok-…" is Pi's, not the Grok program's.
         if low.starts_with("grok") {
@@ -296,8 +330,18 @@ impl ModelSpec {
 
     pub fn custom(model_id: String, provider: Provider) -> Self {
         let trimmed = model_id.trim().to_string();
+        let display_name = if is_opencode_id(&trimmed) {
+            let friendly = Self::friendly_name_from_opencode_id(&trimmed);
+            if friendly.is_empty() {
+                trimmed.clone()
+            } else {
+                friendly
+            }
+        } else {
+            trimmed.clone()
+        };
         Self {
-            display_name: trimmed.clone(),
+            display_name,
             cli_model_id: trimmed.clone(),
             pi_model_id: trimmed,
             provider,
@@ -309,6 +353,8 @@ impl ModelSpec {
         let low = model_id.trim().to_ascii_lowercase();
         if is_local_id(&low) {
             Provider::Local
+        } else if is_opencode_id(&low) {
+            Provider::OpenCode
         } else if low.starts_with("claude")
             || matches!(low.as_str(), "opus" | "sonnet" | "haiku" | "fable")
             || low.contains("opus")
@@ -344,6 +390,9 @@ impl ModelSpec {
         let trimmed = id.trim();
         if trimmed.is_empty() {
             return String::new();
+        }
+        if let Some(raw) = strip_opencode_id(trimmed) {
+            return Self::friendly_name_from_opencode_id(raw);
         }
         let low = trimmed.to_ascii_lowercase();
         if let Some(rest) = low.strip_prefix("claude-") {
@@ -425,6 +474,71 @@ impl ModelSpec {
         trimmed.to_string()
     }
 
+    /// Turns an OpenCode Go Pi model ID (with or without `opencode-go/`) into a friendly display name.
+    /// Appends ` (OpenCode)` for Claude/GPT/Gemini/Grok IDs so `matches_id` never collides with
+    /// the user's direct-account models of the same display name.
+    pub fn friendly_name_from_opencode_id(id: &str) -> String {
+        let raw = strip_opencode_id(id).unwrap_or(id).trim();
+        if raw.is_empty() {
+            return String::new();
+        }
+        let low = raw.to_ascii_lowercase();
+        if low.starts_with("claude-")
+            || low.starts_with("gpt-")
+            || low.starts_with("gemini-")
+            || low.starts_with("grok-")
+        {
+            return format!("{} (OpenCode)", Self::friendly_name_from_id(raw));
+        }
+        let title_word = |w: &str| -> String {
+            let mut ch = w.chars();
+            match ch.next() {
+                Some(first) => format!("{}{}", first.to_ascii_uppercase(), ch.as_str()),
+                None => String::new(),
+            }
+        };
+        let parts: Vec<&str> = low.split('-').filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() {
+            return raw.to_string();
+        }
+        let join_rest = |slice: &[&str]| -> String {
+            slice.iter().map(|w| title_word(w)).collect::<Vec<_>>().join(" ")
+        };
+        match parts[0] {
+            "deepseek" => {
+                let rest = join_rest(&parts[1..]);
+                if rest.is_empty() { "DeepSeek".into() } else { format!("DeepSeek {rest}") }
+            }
+            "glm" => {
+                if parts.len() >= 2 {
+                    let head = format!("GLM-{}", parts[1]);
+                    let rest = join_rest(&parts[2..]);
+                    if rest.is_empty() { head } else { format!("{head} {rest}") }
+                } else {
+                    "GLM".into()
+                }
+            }
+            "kimi" => {
+                let rest = join_rest(&parts[1..]);
+                if rest.is_empty() { "Kimi".into() } else { format!("Kimi {rest}") }
+            }
+            "mimo" => {
+                let rest = join_rest(&parts[1..]);
+                if rest.is_empty() { "MiMo".into() } else { format!("MiMo {rest}") }
+            }
+            "minimax" => {
+                let rest = join_rest(&parts[1..]);
+                if rest.is_empty() { "MiniMax".into() } else { format!("MiniMax {rest}") }
+            }
+            first if first.starts_with("qwen") => {
+                let head = format!("Qwen{}", &first["qwen".len()..]);
+                let rest = join_rest(&parts[1..]);
+                if rest.is_empty() { head } else { format!("{head} {rest}") }
+            }
+            _ => join_rest(&parts),
+        }
+    }
+
     /// What names this model in mu's own lists and settings.
     pub fn full_id(&self) -> &str {
         if self.pi_model_id.is_empty() {
@@ -434,11 +548,13 @@ impl ModelSpec {
         }
     }
 
-    /// What Pi calls it: a local server's own id, without `local/<server>/`.
+    /// What Pi calls it: a local server's own id without `local/<server>/`, or an OpenCode model's
+    /// id without `opencode-go/`.
     pub fn effective_pi_model(&self) -> &str {
         let id = self.full_id();
         match self.provider {
             Provider::Local => split_local_id(id).map_or(id, |(_, model)| model),
+            Provider::OpenCode => strip_opencode_id(id).unwrap_or(id),
             _ => id,
         }
     }
@@ -472,6 +588,7 @@ impl ModelSpec {
                 | "gemini-4-carbon"
                 | "gemini-4-hydrogen"
                 | "grok-4.6"
+                | "opencode-go/deepseek-v4.1-flash"
         )
     }
 
@@ -564,6 +681,16 @@ impl ModelSpec {
             Provider::Anthropic => {
                 if id.contains("4-5") {
                     200_000
+                } else {
+                    1_000_000
+                }
+            }
+            // ponytail: Pi has the exact sizes and uses them itself, this is only for mu's meter.
+            Provider::OpenCode => {
+                if id == "grok-4.7" {
+                    500_000
+                } else if id.starts_with("iceman") {
+                    262_000
                 } else {
                     1_000_000
                 }
@@ -2475,8 +2602,8 @@ impl SessionMemory {
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .map(|id| format!("grok:{id}")),
-            // Local models only ever run through Pi.
-            Provider::Local => self.conversation_key(provider, true),
+            // Local and OpenCode models only ever run through Pi.
+            Provider::Local | Provider::OpenCode => self.conversation_key(provider, true),
         }
     }
 
@@ -3675,5 +3802,50 @@ mod tests {
         assert_eq!(s.nodes[0].model.cli_model_id, lead.model.cli_model_id);
         assert!(s.memory.claude_session_id.is_none());
         assert_eq!(s.memory.context_floor, 3);
+    }
+
+    #[test]
+    fn opencode_ids_infer_strip_and_name_without_cloud_collisions() {
+        for id in [
+            "opencode-go/claude-haiku-5-5",
+            "OPENCODE-GO/claude-haiku-5-5",
+            "opencode-go/gpt-6-luna",
+            "opencode-go/grok-4.7",
+            "opencode-go/deepseek-v4.1-flash",
+        ] {
+            assert_eq!(Provider::infer_from_model_id(id), Some(Provider::OpenCode), "{id}");
+            assert_eq!(ModelSpec::infer_provider(id, Provider::Anthropic), Provider::OpenCode, "{id}");
+        }
+
+        let ds = ModelSpec::versioned(
+            &ModelSpec::friendly_name_from_opencode_id("deepseek-v4.1-flash"),
+            &opencode_id("deepseek-v4.1-flash"),
+            Provider::OpenCode,
+        );
+        assert_eq!(ds.effective_pi_model(), "deepseek-v4.1-flash");
+        assert_eq!(ds.display_name, "DeepSeek V4.1 Flash");
+        assert!(ds.is_featured());
+        assert_eq!(ds.context_window_tokens(), 1_000_000);
+
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("glm-5.3-flash"), "GLM-5.3 Flash");
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("kimi-k3.1-pro"), "Kimi K3.1 Pro");
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("qwen3.8-max"), "Qwen3.8 Max");
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("mimo-v2.6-pro"), "MiMo V2.6 Pro");
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("minimax-m4"), "MiniMax M4");
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("claude-haiku-5-5"), "Claude Haiku 5.5 (OpenCode)");
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("gpt-6-luna"), "GPT-6 Luna (OpenCode)");
+        assert_eq!(ModelSpec::friendly_name_from_opencode_id("grok-4.7"), "Grok 4.7 (OpenCode)");
+
+        let grok = ModelSpec::custom(opencode_id("grok-4.7"), Provider::OpenCode);
+        assert_eq!(grok.context_window_tokens(), 500_000);
+        let iceman = ModelSpec::custom(opencode_id("iceman-v1"), Provider::OpenCode);
+        assert_eq!(iceman.context_window_tokens(), 262_000);
+
+        let custom_ds = ModelSpec::custom(opencode_id("deepseek-v4.1-flash"), Provider::OpenCode);
+        assert_eq!(custom_ds.display_name, "DeepSeek V4.1 Flash");
+        assert_eq!(custom_ds.cli_model_id, "opencode-go/deepseek-v4.1-flash");
+        let custom_haiku = ModelSpec::custom(opencode_id("claude-haiku-5-5"), Provider::OpenCode);
+        assert_eq!(custom_haiku.display_name, "Claude Haiku 5.5 (OpenCode)");
+        assert_eq!(custom_haiku.cli_model_id, "opencode-go/claude-haiku-5-5");
     }
 }

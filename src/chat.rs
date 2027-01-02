@@ -28,7 +28,7 @@ pub fn lock_down(config: &mut MuConfig, provider: Provider) {
         Provider::Anthropic => p.claude_use_native_cli = installed(&p.claude_bin),
         Provider::OpenAI if installed(&p.codex_bin) => p.engine = HarnessEngine::NativeClis,
         // Google under the Pi engine is agy or Pi, never the plain `gemini` CLI.
-        Provider::OpenAI | Provider::Google | Provider::XAi | Provider::Local => {}
+        Provider::OpenAI | Provider::Google | Provider::XAi | Provider::Local | Provider::OpenCode => {}
     }
     p.extra_claude_flags.clear();
     p.extra_codex_flags.clear();

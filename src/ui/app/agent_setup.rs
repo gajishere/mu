@@ -1505,7 +1505,7 @@ impl MuApp {
             let now = Instant::now();
 
             let filters = self.agent_setup.model_provider_filter.options(&self.provider_catalog.models);
-            let many_filters = filters.contains(&ModelProviderFilter::Only(Provider::Local));
+            let many_filters = filters.len() > 5;
             let filter_chips = filters.into_iter().map(|opt| {
                 let active = self.agent_setup.model_provider_filter == opt;
                 let chip_key = format!("model-filter-{}", opt.label().to_ascii_lowercase());
@@ -1821,6 +1821,12 @@ impl MuApp {
                     .into_any_element()
             };
 
+            let (inner_toggle, outer_toggle) = if many_filters {
+                (older_toggle, None)
+            } else {
+                (None, older_toggle)
+            };
+
             Some(
                 div()
                     .w_full()
@@ -1919,9 +1925,10 @@ impl MuApp {
                                             .flex_wrap()
                                             .items_center()
                                             .gap_1()
-                                            .children(filter_chips),
+                                            .children(filter_chips)
+                                            .children(inner_toggle),
                                     )
-                                    .children(older_toggle),
+                                    .children(outer_toggle),
                             )
                             .child(
                                 div()

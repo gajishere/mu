@@ -964,7 +964,7 @@ impl DetectedClis {
             Provider::Google => self.gemini.is_some(),
             Provider::XAi => self.grok.is_some(),
             // Through Pi, whichever engine is chosen.
-            Provider::Local => self.pi.is_some(),
+            Provider::Local | Provider::OpenCode => self.pi.is_some(),
         }
     }
 }

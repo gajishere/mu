@@ -85,8 +85,8 @@ impl Default for ProviderCatalogState {
         let builtin = ModelSpec::catalog();
         let statuses = Provider::all()
             .into_iter()
-            // Local has a status only once there is a server.
-            .filter(|p| *p != Provider::Local)
+            // Local and OpenCode have a status only when they have models.
+            .filter(|p| !matches!(p, Provider::Local | Provider::OpenCode))
             .map(|provider| {
                 let count = builtin.iter().filter(|m| m.provider == provider).count();
                 ProviderRefreshStatus {
@@ -672,8 +672,14 @@ pub fn parse_pi_list_models(output: &str) -> Vec<ModelSpec> {
             "anthropic" => Provider::Anthropic,
             "openai-codex" | "openai" => Provider::OpenAI,
             p if p == "gemini" || p == "google" || p.starts_with("google-") => Provider::Google,
+            // Only `opencode-go` (subscription). `opencode` (Zen) is pay-per-use with the same key.
+            "opencode-go" => Provider::OpenCode,
             _ => continue,
         };
+        // Contributor models are free in exchange for training on the user's prompts: never import them.
+        if provider == Provider::OpenCode && model_col.to_ascii_lowercase().contains("contributor") {
+            continue;
+        }
         raw_rows.push((provider, model_col.to_string()));
     }
 
@@ -696,12 +702,22 @@ pub fn parse_pi_list_models(output: &str) -> Vec<ModelSpec> {
         if !seen.insert((provider, low)) {
             continue;
         }
-        out.push(ModelSpec {
-            display_name: ModelSpec::friendly_name_from_id(&id),
-            cli_model_id: id.clone(),
-            pi_model_id: id,
-            provider,
-        });
+        if provider == Provider::OpenCode {
+            let mu_id = crate::model::opencode_id(&id);
+            out.push(ModelSpec {
+                display_name: ModelSpec::friendly_name_from_opencode_id(&id),
+                cli_model_id: mu_id.clone(),
+                pi_model_id: mu_id,
+                provider,
+            });
+        } else {
+            out.push(ModelSpec {
+                display_name: ModelSpec::friendly_name_from_id(&id),
+                cli_model_id: id.clone(),
+                pi_model_id: id,
+                provider,
+            });
+        }
     }
     out
 }
@@ -964,6 +980,17 @@ pub fn merge_catalogs(
     previous_cached: &[ModelSpec],
     builtin: &[ModelSpec],
 ) -> Vec<ModelSpec> {
+    merge_catalogs_with_pi_ok(discovered, previous_cached, builtin, false)
+}
+
+/// Like `merge_catalogs`, except when `pi_list_ok` is true and live discovery holds no OpenCode
+/// model, previously cached OpenCode models are dropped (the user signed out of OpenCode Go).
+pub fn merge_catalogs_with_pi_ok(
+    discovered: &[ModelSpec],
+    previous_cached: &[ModelSpec],
+    builtin: &[ModelSpec],
+    pi_list_ok: bool,
+) -> Vec<ModelSpec> {
     let mut merged: Vec<ModelSpec> = Vec::new();
 
     let push_unique = |list: &mut Vec<ModelSpec>, spec: &ModelSpec| {
@@ -998,7 +1025,8 @@ pub fn merge_catalogs(
         }
 
         // 3. If live discovery returned nothing for this provider, retain any previously cached models
-        if live_for_provider.is_empty() {
+        //    (except OpenCode when `pi --list-models` succeeded without any, meaning signed out).
+        if live_for_provider.is_empty() && !(provider == Provider::OpenCode && pi_list_ok) {
             for spec in previous_cached.iter().filter(|m| m.provider == provider) {
                 push_unique(&mut merged, spec);
             }
@@ -1126,6 +1154,21 @@ async fn probe_claude_cli_models(bin: &str, timeout_secs: u64) -> Vec<ModelSpec>
     found
 }
 
+/// Whether `pi --list-models` currently lists at least one OpenCode Go model.
+pub async fn opencode_connected(cfg: &ProviderSettings) -> bool {
+    if crate::local_ai::mode::cloud("OpenCode").is_err() {
+        return false;
+    }
+    let pi_bin = cfg.pi_bin.trim();
+    if pi_bin.is_empty() {
+        return false;
+    }
+    match run_cmd_stdout(pi_bin, &["--list-models"], 15).await {
+        Ok(out) => parse_pi_list_models(&out).iter().any(|m| m.provider == Provider::OpenCode),
+        Err(_) => false,
+    }
+}
+
 /// Grok's models and whether the user is signed in, which is remembered for the rest of mu.
 pub async fn grok_models(cfg: &ProviderSettings) -> Result<(Vec<ModelSpec>, bool), String> {
     crate::local_ai::mode::cloud("Grok")?;
@@ -1226,6 +1269,7 @@ pub async fn refresh_provider_catalog(
         async { resolve_verified_cli_update_invocation(CliToolKind::Grok, cfg).await.is_some() },
     );
 
+    let pi_list_ok = pi_models_res.is_ok();
     let pi_models = match &pi_models_res {
         Ok(out) => parse_pi_list_models(out),
         Err(_) => Vec::new(),
@@ -1265,7 +1309,7 @@ pub async fn refresh_provider_catalog(
     };
 
     let builtin = ModelSpec::catalog();
-    let merged = merge_catalogs(&discovered, &previous.models, &builtin);
+    let merged = merge_catalogs_with_pi_ok(&discovered, &previous.models, &builtin, pi_list_ok);
 
     let anth_claude_ids: HashSet<String> = claude_cli_models
         .iter()
@@ -1311,7 +1355,7 @@ pub async fn refresh_provider_catalog(
         grok: grok_upd,
     };
 
-    let statuses = vec![
+    let mut statuses = vec![
         ProviderRefreshStatus {
             provider: Provider::Anthropic,
             source: match (anth_claude > 0, anth_pi > 0) {
@@ -1365,6 +1409,20 @@ pub async fn refresh_provider_catalog(
             used_fallback: grok_live == 0,
         },
     ];
+
+    let opencode_total = merged.iter().filter(|m| m.provider == Provider::OpenCode).count();
+    if opencode_total > 0 {
+        let opencode_pi = pi_models.iter().filter(|m| m.provider == Provider::OpenCode).count();
+        statuses.push(ProviderRefreshStatus {
+            provider: Provider::OpenCode,
+            source: "pi list".into(),
+            live_discovered: opencode_pi,
+            total_models: opencode_total,
+            cli_version: cli_versions.pi.clone(),
+            error: if opencode_pi == 0 { pi_err.clone() } else { None },
+            used_fallback: opencode_pi == 0,
+        });
+    }
 
     let local = crate::local_ai::snapshot();
     let local_status = refresh_local(&local).await;
@@ -1450,9 +1508,13 @@ pub fn filter_picker_models(
     let active_trimmed = active_model_id.trim();
 
     let is_visible_collapsed = |m: &&ModelSpec| {
-        m.is_featured()
-            || !m.is_older_builtin()
-            || (!active_trimmed.is_empty() && m.matches_id(active_trimmed))
+        if m.provider == Provider::OpenCode && provider_filter != Some(Provider::OpenCode) {
+            m.is_featured() || (!active_trimmed.is_empty() && m.matches_id(active_trimmed))
+        } else {
+            m.is_featured()
+                || !m.is_older_builtin()
+                || (!active_trimmed.is_empty() && m.matches_id(active_trimmed))
+        }
     };
 
     let collapsed_count = filtered.iter().filter(|m| is_visible_collapsed(m)).count();
@@ -2101,5 +2163,64 @@ Commands:
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_pi_list_models_handles_opencode_go_and_skips_zen_and_contributor() {
+        let sample = "\
+provider     model                         context  max-out  thinking  images
+opencode-go  deepseek-v4.1-flash           1M       384K     yes       yes
+opencode-go  claude-haiku-5-5              1M       64K      yes       yes
+opencode-go  glm-5.3-flash                 1M       64K      yes       no
+opencode-go  qwen3.8-max-contributor       1M       64K      yes       no
+opencode     deepseek-v4.1-flash           1M       384K     yes       yes
+opencode     pay-per-use-only              1M       64K      no        no
+anthropic    claude-haiku-5-5              1M       64K      yes       yes
+";
+        let models = parse_pi_list_models(sample);
+        let oc: Vec<&ModelSpec> = models.iter().filter(|m| m.provider == Provider::OpenCode).collect();
+        assert_eq!(oc.len(), 3, "{oc:?}");
+        assert!(oc.iter().any(|m| m.cli_model_id == "opencode-go/deepseek-v4.1-flash" && m.display_name == "DeepSeek V4.1 Flash"));
+        let haiku = oc.iter().find(|m| m.cli_model_id == "opencode-go/claude-haiku-5-5").unwrap();
+        assert_eq!(haiku.provider, Provider::OpenCode);
+        assert_eq!(haiku.display_name, "Claude Haiku 5.5 (OpenCode)");
+        assert!(!models.iter().any(|m| m.cli_model_id.contains("contributor")));
+        assert!(!models.iter().any(|m| m.cli_model_id.contains("pay-per-use-only")));
+        assert!(models.iter().any(|m| m.provider == Provider::Anthropic && m.cli_model_id == "claude-haiku-5-5"));
+    }
+
+    #[test]
+    fn merge_drops_cached_opencode_on_successful_empty_list_and_keeps_on_failure() {
+        let cached_oc = ModelSpec::versioned(
+            "DeepSeek V4.1 Flash",
+            "opencode-go/deepseek-v4.1-flash",
+            Provider::OpenCode,
+        );
+        let builtin = ModelSpec::catalog();
+
+        let signed_out = merge_catalogs_with_pi_ok(&[], &[cached_oc.clone()], &builtin, true);
+        assert!(!signed_out.iter().any(|m| m.provider == Provider::OpenCode));
+
+        let failed_list = merge_catalogs_with_pi_ok(&[], &[cached_oc.clone()], &builtin, false);
+        assert!(failed_list.iter().any(|m| m.cli_model_id == "opencode-go/deepseek-v4.1-flash"));
+    }
+
+    #[test]
+    fn filter_picker_models_collapses_non_featured_opencode_in_all_but_shows_all_under_opencode_filter() {
+        let mut catalog = ModelSpec::catalog();
+        let ds = ModelSpec::versioned("DeepSeek V4.1 Flash", "opencode-go/deepseek-v4.1-flash", Provider::OpenCode);
+        let glm = ModelSpec::versioned("GLM-5.3 Flash", "opencode-go/glm-5.3-flash", Provider::OpenCode);
+        let kimi = ModelSpec::versioned("Kimi K3.1 Pro", "opencode-go/kimi-k3.1-pro", Provider::OpenCode);
+        catalog.extend([ds, glm, kimi]);
+
+        // In "All" collapsed: featured + active OpenCode are shown, the rest stay under "All models (N)".
+        let all_collapsed = filter_picker_models(&catalog, None, "opencode-go/kimi-k3.1-pro", false);
+        assert!(all_collapsed.visible.iter().any(|m| m.cli_model_id == "opencode-go/deepseek-v4.1-flash"));
+        assert!(all_collapsed.visible.iter().any(|m| m.cli_model_id == "opencode-go/kimi-k3.1-pro"));
+        assert!(!all_collapsed.visible.iter().any(|m| m.cli_model_id == "opencode-go/glm-5.3-flash"));
+
+        // Under the OpenCode filter: all OpenCode models are shown even when collapsed.
+        let oc_only = filter_picker_models(&catalog, Some(Provider::OpenCode), "claude-opus-5-6", false);
+        assert_eq!(oc_only.visible.len(), 3);
     }
 }

@@ -564,6 +564,7 @@ fn provider_name(provider: Provider) -> &'static str {
         Provider::OpenAI => "OpenAI",
         Provider::XAi => "xAI",
         Provider::Local => "Local",
+        Provider::OpenCode => "OpenCode",
     }
 }
 

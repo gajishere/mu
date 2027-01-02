@@ -122,6 +122,7 @@ fn provider_tag(p: Provider) -> u8 {
         Provider::Google => 3,
         Provider::XAi => 4,
         Provider::Local => 5,
+        Provider::OpenCode => 6,
     }
 }
 

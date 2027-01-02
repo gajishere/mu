@@ -644,7 +644,7 @@ impl MuApp {
                 Provider::OpenAI => d.codex.is_some(),
                 Provider::Google => d.gemini.is_some(),
                 Provider::XAi => d.grok.is_some(),
-                Provider::Local => d.pi.is_some(),
+                Provider::Local | Provider::OpenCode => d.pi.is_some(),
             };
             let lead_ok = self
                 .default_new_session_nodes()
@@ -736,6 +736,48 @@ impl MuApp {
                 let _ = weak.update(cx, |this, cx| {
                     this.refresh_provider_models(false, cx);
                     this.status_notice = Some("Grok is connected. Pick a Grok model for any agent or bot, or ask any agent to search X".into());
+                    cx.notify();
+                });
+                return;
+            }
+        })
+        .detach();
+    }
+
+    /// Installs Pi, or opens Pi in a terminal so the user can connect OpenCode Go.
+    pub(super) fn connect_opencode(&mut self, cx: &mut Context<Self>) {
+        if self.detected_clis.pi.is_none() {
+            self.trigger_cli_tool_install(CliToolKind::Pi, cx);
+        } else if !self.provider_catalog.models.iter().any(|m| m.provider == Provider::OpenCode) {
+            self.open_cli_sign_in(CliToolKind::Pi, cx);
+            if self.status_notice.as_deref().is_some_and(|s| s.starts_with("Pi opened")) {
+                self.status_notice = Some("Type /login opencode-go in the Pi window and paste your key".into());
+                self.wait_for_opencode(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Notices by itself when OpenCode Go models appear in `pi --list-models`.
+    fn wait_for_opencode(&mut self, cx: &mut Context<Self>) {
+        let (rt, cfg) = (self.runtime.clone(), self.config.providers.clone());
+        cx.spawn(async move |weak, cx| {
+            for _ in 0..60 {
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                let cfg = cfg.clone();
+                let connected = rt
+                    .spawn(async move { crate::provider_catalog::opencode_connected(&cfg).await })
+                    .await
+                    .unwrap_or(false);
+                if !connected {
+                    if weak.upgrade().is_none() {
+                        return;
+                    }
+                    continue;
+                }
+                let _ = weak.update(cx, |this, cx| {
+                    this.refresh_provider_models(false, cx);
+                    this.status_notice = Some("OpenCode Go is connected. Pick one of its models for any agent".into());
                     cx.notify();
                 });
                 return;

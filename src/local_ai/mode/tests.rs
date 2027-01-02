@@ -86,11 +86,12 @@ fn local_spec(server: &str, model: &str) -> ModelSpec {
     spec(Provider::Local, &local_id(server, model))
 }
 
-const CLOUD: [(Provider, &str); 4] = [
+const CLOUD: [(Provider, &str); 5] = [
     (Provider::Anthropic, "claude-sonnet-5-5"),
     (Provider::OpenAI, "gpt-6.3-astra"),
     (Provider::Google, "gemini-4-hydrogen"),
     (Provider::XAi, "grok-code"),
+    (Provider::OpenCode, "opencode-go/deepseek-v4.1-flash"),
 ];
 
 fn node(kind: AgentRoleKind, model: ModelSpec) -> AgentNode {

@@ -51,6 +51,7 @@ pub fn pi_provider_name(provider: Provider) -> &'static str {
         Provider::XAi => "grok",
         // Each local server is a provider of its own: see `pi_provider_of`.
         Provider::Local => "mu-local",
+        Provider::OpenCode => "opencode-go",
     }
 }
 
@@ -387,16 +388,20 @@ fn user_home() -> PathBuf {
     directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf()).unwrap_or_default()
 }
 
-/// Where Pi keeps the programs it downloaded.
-fn pi_bin_dir() -> PathBuf {
-    let agent = match std::env::var("PI_CODING_AGENT_DIR") {
+/// Where Pi keeps its agent state (`auth.json`, `bin/`, etc.).
+pub(crate) fn pi_agent_dir() -> PathBuf {
+    match std::env::var("PI_CODING_AGENT_DIR") {
         Ok(dir) if !dir.is_empty() => match dir.strip_prefix('~') {
             Some(rest) => user_home().join(rest.trim_start_matches(['/', '\\'])),
             None => PathBuf::from(dir),
         },
         _ => user_home().join(".pi").join("agent"),
-    };
-    agent.join("bin")
+    }
+}
+
+/// Where Pi keeps the programs it downloaded.
+fn pi_bin_dir() -> PathBuf {
+    pi_agent_dir().join("bin")
 }
 
 /// Pi's `grep` needs `rg` and its `find` needs `fd`. Looked for as Pi does
@@ -1184,6 +1189,8 @@ async fn spawn_cold_pi_session(
     let mut child = cmd.spawn().with_context(|| {
         if inv.node.model.provider == Provider::Local {
             format!("Pi CLI (`{bin}`) could not be started. Local models run through Pi: install it with `npm i -g @earendil-works/pi-coding-agent`.")
+        } else if inv.node.model.provider == Provider::OpenCode {
+            format!("Pi CLI (`{bin}`) could not be started. OpenCode models run through Pi: install it with `npm i -g @earendil-works/pi-coding-agent`.")
         } else if target_provider == pi_google::ULTRA_PROVIDER {
             format!(
                 "Pi CLI (`{}`) was not found. Install or update Pi (`npm i -g @earendil-works/pi-coding-agent`), or switch \"Gemini models run through\" back to agy in Settings.",
@@ -2569,6 +2576,8 @@ fn extract_worker_snapshots(details: &Value) -> Vec<ActiveWorkerSnapshot> {
             let prov_str = w.get("provider").and_then(|v| v.as_str()).unwrap_or("");
             let provider = if prov_str.starts_with("mu-local") {
                 Provider::Local
+            } else if prov_str.eq_ignore_ascii_case("opencode-go") {
+                Provider::OpenCode
             } else if prov_str.contains("google") || prov_str.contains("agy") {
                 Provider::Google
             } else if prov_str == "grok" {
@@ -7507,5 +7516,58 @@ mod tests {
             speedup,
         );
         assert!(optimized < baseline, "expected fast path ({optimized:?}) < baseline ({baseline:?})");
+    }
+
+    #[test]
+    fn opencode_pi_args_bridge_and_worker_snapshot() {
+        let mut node = AgentNode::new_subagent();
+        node.model = crate::model::ModelSpec::versioned(
+            "DeepSeek V4.1 Flash",
+            "opencode-go/deepseek-v4.1-flash",
+            Provider::OpenCode,
+        );
+        node.effort = EffortLevel::High;
+        let ext = PathBuf::from("C:/mu/extensions/mu-bridge.ts");
+        let args = build_pi_args(
+            &node,
+            None,
+            None,
+            Some(&ext),
+            true,
+            "",
+            pi_provider_name(Provider::OpenCode),
+        );
+        let has_pair = |k: &str, v: &str| args.windows(2).any(|w| w[0] == k && w[1] == v);
+        assert!(has_pair("--provider", "opencode-go"), "{args:?}");
+        assert!(has_pair("--model", "deepseek-v4.1-flash"), "{args:?}");
+        assert!(has_pair("--thinking", "high"), "{args:?}");
+        assert!(!args.iter().any(|a| a.contains("mu-local-provider.ts")), "{args:?}");
+
+        // WorkerStageBridge carries `opencode-go` and the stripped model id.
+        let cfg = MuConfig::default();
+        let bridge = build_bridge_config_with_context(
+            "s1",
+            Path::new("C:/work"),
+            &[node.clone()],
+            &cfg,
+            GoogleRoute::Agy,
+            &[],
+        );
+        assert_eq!(bridge.workers.len(), 1);
+        assert_eq!(bridge.workers[0].provider, "opencode-go");
+        assert_eq!(bridge.workers[0].model, "deepseek-v4.1-flash");
+
+        // Snapshot parser recognises `opencode-go` before anthropic/claude checks.
+        let details = json!({
+            "workers": [{
+                "role": "Worker",
+                "provider": "opencode-go",
+                "model": "claude-haiku-5-5",
+                "status": "running"
+            }]
+        });
+        let snaps = extract_worker_snapshots(&details);
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].provider, Provider::OpenCode);
     }
 }

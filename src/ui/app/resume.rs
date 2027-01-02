@@ -42,6 +42,7 @@ fn limit_owner(provider: Provider) -> &'static str {
         Provider::Google => "Gemini's",
         Provider::XAi => "Grok's",
         Provider::Local => "the local server's",
+        Provider::OpenCode => "OpenCode's",
     }
 }
 
@@ -86,6 +87,7 @@ fn host_of(provider: Provider) -> &'static str {
         Provider::XAi => "api.x.ai:443",
         // No host of anybody else's is asked about a local server.
         Provider::Local => "",
+        Provider::OpenCode => "opencode.ai:443",
     }
 }
 

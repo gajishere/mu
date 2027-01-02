@@ -792,6 +792,7 @@ impl MuApp {
         hash_quota(&mut h, &self.provider_quotas.openai);
         hash_quota(&mut h, &self.provider_quotas.google);
         hash_quota(&mut h, &self.provider_quotas.xai);
+        hash_quota(&mut h, &self.provider_quotas.opencode);
         h.finish()
     }
 

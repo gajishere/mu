@@ -1256,8 +1256,8 @@ pub fn routes_claude_via_native_cli(node: &AgentNode, config: &MuConfig) -> bool
 
 /// Returns `true` when `node` will execute via Pi RPC with `assets/mu-pi-extension.ts` loaded.
 pub fn uses_pi_extension(node: &AgentNode, config: &MuConfig) -> bool {
-    // Local models run through Pi whichever engine is chosen.
-    if node.model.provider == crate::model::Provider::Local {
+    // Local and OpenCode models run through Pi whichever engine is chosen.
+    if matches!(node.model.provider, crate::model::Provider::Local | crate::model::Provider::OpenCode) {
         return true;
     }
     match config.providers.engine {
@@ -1305,7 +1305,7 @@ pub async fn run_stage_via_cli(inv: StageInvocation<'_>) -> Result<StageOutcome>
 async fn run_stage_dispatch(inv: StageInvocation<'_>) -> Result<StageOutcome> {
     // Every stage passes here (lead, worker, reviewer, chat, research), at the moment it starts.
     crate::local_ai::mode::model(&inv.node.model, &inv.config.local_ai).map_err(anyhow::Error::msg)?;
-    if inv.node.model.provider == crate::model::Provider::Local {
+    if matches!(inv.node.model.provider, crate::model::Provider::Local | crate::model::Provider::OpenCode) {
         return pi::run_pi_stage(inv).await;
     }
     // Grok only signs in through its own program, so both engines use that.
@@ -1334,7 +1334,7 @@ async fn run_stage_dispatch(inv: StageInvocation<'_>) -> Result<StageOutcome> {
             crate::model::Provider::OpenAI => codex::run_codex_stage(inv).await,
             crate::model::Provider::Google => gemini::run_gemini_stage(inv).await,
             crate::model::Provider::XAi => grok::run_grok_stage(inv).await,
-            crate::model::Provider::Local => pi::run_pi_stage(inv).await,
+            crate::model::Provider::Local | crate::model::Provider::OpenCode => pi::run_pi_stage(inv).await,
         },
     }
 }
@@ -2017,5 +2017,18 @@ mod split_cli_flags_tests {
         assert_eq!(split_cli_flags(r#"--m "my model" --x 'a b' ''"#), ["--m", "my model", "--x", "a b", ""]);
         assert_eq!(split_cli_flags(r#"--s "say \"hi\"" C:\dir"#), ["--s", r#"say "hi""#, r"C:\dir"]);
         assert!(split_cli_flags("   ").is_empty());
+    }
+
+    #[test]
+    fn opencode_uses_pi_extension_under_native_clis() {
+        let mut cfg = crate::config::MuConfig::default();
+        cfg.providers.engine = crate::config::HarnessEngine::NativeClis;
+        let mut node = crate::model::AgentNode::new_subagent();
+        node.model = crate::model::ModelSpec::versioned(
+            "DeepSeek V4.1 Flash",
+            "opencode-go/deepseek-v4.1-flash",
+            crate::model::Provider::OpenCode,
+        );
+        assert!(super::uses_pi_extension(&node, &cfg));
     }
 }

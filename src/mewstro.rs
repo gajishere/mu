@@ -291,7 +291,7 @@ impl Accounts {
             Provider::Anthropic => Some((&self.claude, "Claude")),
             Provider::OpenAI => Some((&self.chatgpt, "ChatGPT")),
             Provider::Google => Some((&self.gemini, "Gemini")),
-            Provider::XAi | Provider::Local => None,
+            Provider::XAi | Provider::Local | Provider::OpenCode => None,
         }
     }
 }
@@ -1485,5 +1485,23 @@ mod tests {
         let all = read_from(&path);
         assert_eq!((all.len(), all.last().unwrap().at_unix), (MAX_RECORDS, 8));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mewstro_never_picks_opencode_by_itself() {
+        assert!(Accounts::default().of(Provider::OpenCode).is_none());
+        for row in LINE_UP {
+            for pick in [row.first, row.backup] {
+                if let Pick::Cloud(approved) = pick {
+                    assert_ne!(approved.provider, Provider::OpenCode);
+                }
+            }
+        }
+        let route = route_of("refactor the whole storage layer and add migrations");
+        let req = request(&route, "refactor the whole storage layer and add migrations", &[]);
+        let d = decide(&req);
+        if let Outcome::Run(choice) = &d.outcome {
+            assert!(!crate::model::is_opencode_id(&choice.model), "Mewstro picked OpenCode: {}", choice.model);
+        }
     }
 }

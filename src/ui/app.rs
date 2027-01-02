@@ -400,6 +400,7 @@ const SETTINGS_INDEX: &[SettingEntry] = &[
     se("set-model-refresh-interval", SettingsTab::Providers, "Periodic model catalog refresh", "Automatically checks for newly available provider models in the background", "provider updater auto refresh models catalog periodic sync"),
     se("set-model-refresh-now", SettingsTab::Providers, "Refresh provider models now", "Syncs catalog options from local CLIs and caches", "provider updater refresh models catalog sync"),
     se("set-grok-connect", SettingsTab::Providers, "Grok account", "Sign in through your browser with a SuperGrok or X Premium+ plan. Adds Grok models, X search, pictures and video. mu never sees your password.", "grok xai x twitter search connect login sign in supergrok premium"),
+    se("set-opencode-connect", SettingsTab::Providers, "OpenCode Go", "Use your OpenCode Go subscription, for example for DeepSeek. Press Connect, type /login opencode-go in the Pi window that opens, then paste your key from opencode.ai. Your key stays in Pi; mu only uses it to check your limits.", "opencode go deepseek kimi glm qwen minimax subscription pi api key connect"),
     se("set-grok-key", SettingsTab::Providers, "Let Grok use a paid API key", "Off: Grok never uses a paid key. On: whenever you aren't signed in, Grok uses the xAI key saved on this PC (XAI_API_KEY) and xAI charges you for every answer, plus about $5 per 1,000 X posts read, $0.02 to $0.04 per picture and $0.02 to $0.08 per second of video.", "grok xai api key billing cost pay per use"),
     se("cli-pi", SettingsTab::Providers, "Pi CLI (pi-coding-agent)", "", "pi coding agent token efficient binary path"),
     se("cli-claude", SettingsTab::Providers, "Claude CLI (Anthropic)", "", "claude anthropic opus fable sonnet binary path"),
@@ -1940,7 +1941,7 @@ impl MuApp {
         })
         .detach();
 
-        // Refresh official zero-token CLI quotas (Gemini, Codex, Grok) on startup
+        // Refresh official zero-token CLI quotas (Gemini, Codex, Grok, OpenCode Go) on startup
         let quota_rt = runtime.clone();
         let quota_cfg = config.clone();
         cx.spawn(async move |weak, cx| {
@@ -10865,12 +10866,14 @@ impl MuApp {
     pub(super) fn render_model_icon_with_vis(&self, provider: Provider, model: &str, size_px: f32, vis: Option<FluidControlVisuals>) -> AnyElement {
         let p = self.palette();
         // A file of the user's own can be called anything; then the name inside it tells.
-        let logo = (provider == Provider::Local)
-            .then(|| {
+        let logo = match provider {
+            Provider::Local => {
                 use crate::ui::model_logos::of_model;
                 of_model(model).or_else(|| self.config.local_ai.resolve(model).and_then(|(_, m)| of_model(&m.name)))
-            })
-            .flatten();
+            }
+            Provider::OpenCode => crate::ui::model_logos::of_model(model),
+            _ => None,
+        };
         let (path, color) = match logo {
             Some(logo) => match logo.color(p.is_light) {
                 Some(color) => (logo.path, p.readable_mark(color)),
@@ -10878,6 +10881,21 @@ impl MuApp {
             },
             // Grey, because the teal chip behind the name already says that it is local.
             None if provider == Provider::Local => (provider_svg_path(provider), p.ink_3),
+            None if provider == Provider::OpenCode => {
+                let raw = crate::model::strip_opencode_id(model).unwrap_or(model).to_ascii_lowercase();
+                let mark_provider = if raw.starts_with("claude-") {
+                    Provider::Anthropic
+                } else if raw.starts_with("gpt-") {
+                    Provider::OpenAI
+                } else if raw.starts_with("gemini-") {
+                    Provider::Google
+                } else if raw.starts_with("grok-") {
+                    Provider::XAi
+                } else {
+                    Provider::OpenCode
+                };
+                (provider_svg_path(mark_provider), p.provider_color(mark_provider))
+            }
             None => (provider_svg_path(provider), p.provider_color(provider)),
         };
         let icon = svg().path(path).size(px(size_px)).flex_shrink_0().text_color(color);
@@ -19981,6 +19999,26 @@ impl MuApp {
                                                     cx.listener(|this, _, _, cx| this.connect_grok(cx)),
                                                 ))
                                             })
+                                            .when_some(row("set-opencode-connect"), |d, sr| {
+                                                let connected = self
+                                                    .provider_catalog
+                                                    .models
+                                                    .iter()
+                                                    .any(|m| m.provider == Provider::OpenCode);
+                                                let label = if self.detected_clis.pi.is_none() {
+                                                    "Install"
+                                                } else if connected {
+                                                    "Connected"
+                                                } else {
+                                                    "Connect"
+                                                };
+                                                d.child(self.setting_toggle_row(
+                                                    "set-opencode-connect",
+                                                    &sr,
+                                                    label,
+                                                    cx.listener(|this, _, _, cx| this.connect_opencode(cx)),
+                                                ))
+                                            })
                                             .when_some(row("set-grok-key"), |d, sr| {
                                                 d.child(self.setting_toggle_row(
                                                     "set-grok-key",
@@ -25179,7 +25217,8 @@ impl MuApp {
         let inspector_delta = inspector_w - crate::ui::layout::DEFAULT_INSPECTOR_WIDTH_PX;
         let meter_bar_max = (86.0 + inspector_delta * 0.5).max(16.0);
         let grok = self.provider_quotas.get(Provider::XAi);
-        let rows: [(Provider, &str, Option<&ProviderQuota>); 4] = [
+        let opencode = self.provider_quotas.get(Provider::OpenCode);
+        let rows: [(Provider, &str, Option<&ProviderQuota>); 5] = [
             (Provider::Anthropic, "Claude", self.provider_quotas.get(Provider::Anthropic)),
             (Provider::OpenAI, "Codex", self.provider_quotas.get(Provider::OpenAI)),
             (
@@ -25188,6 +25227,7 @@ impl MuApp {
                 if gemini_ultra { None } else { self.provider_quotas.get(Provider::Google) },
             ),
             (Provider::XAi, "Grok", grok),
+            (Provider::OpenCode, "OpenCode", opencode),
         ];
 
         let now = chrono::Local::now();
@@ -25338,7 +25378,19 @@ impl MuApp {
                     .gap_2p5()
                     .when(!alerts.is_empty(), |d| d.child(self.render_pace_alert(&p, &alerts, cx)))
                     // Grok only shows when its plan has a meter; the free plan has none.
-                    .children(rows.into_iter().filter(|r| r.0 != Provider::XAi || r.2.is_some_and(|q| q.weekly.is_some() || q.monthly.is_some())).map(|(prov, name, q)| {
+                    // OpenCode Go only shows while at least one of its windows is unexpired.
+                    .children(
+                        rows.into_iter()
+                            .filter(|r| match r.0 {
+                                Provider::XAi => r.2.is_some_and(|q| q.weekly.is_some() || q.monthly.is_some()),
+                                Provider::OpenCode => r.2.is_some_and(|q| {
+                                    q.five_hour.as_ref().and_then(QuotaWindow::unexpired).is_some()
+                                        || q.weekly.as_ref().and_then(QuotaWindow::unexpired).is_some()
+                                        || q.monthly.as_ref().and_then(QuotaWindow::unexpired).is_some()
+                                }),
+                                _ => true,
+                            })
+                            .map(|(prov, name, q)| {
                         // Claude's limits only arrive with a turn; its plan can be known before.
                         let waiting = prov == Provider::Anthropic
                             && q.is_none_or(|x| x.five_hour.is_none() && x.weekly.is_none());
@@ -25393,13 +25445,30 @@ impl MuApp {
                                     weekly => render_meter("7d", weekly.and_then(|w| w.0)),
                                 }
                             } else {
-                                div()
+                                let two_col = div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
                                     .child(render_meter("5h", q.and_then(|x| x.five_hour.as_ref())))
-                                    .child(render_meter("7d", q.and_then(|x| x.weekly.as_ref())))
-                                    .into_any_element()
+                                    .child(render_meter("7d", q.and_then(|x| x.weekly.as_ref())));
+                                if let Some(month) = q.and_then(|x| x.monthly.as_ref()) {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(two_col)
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(render_meter("30d", Some(month)))
+                                                .child(div().flex_1().min_w_0()),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    two_col.into_any_element()
+                                }
                             })
                     })),
             )

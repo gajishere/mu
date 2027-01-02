@@ -1519,6 +1519,7 @@ pub(super) fn serialize_remote_state_snapshot_json_ctx(
         (Provider::OpenAI, "Codex"),
         (Provider::Google, "Gemini"),
         (Provider::XAi, "Grok"),
+        (Provider::OpenCode, "OpenCode"),
     ]
     .into_iter()
     .filter(|(p, _)| !(gemini_on_ultra && *p == Provider::Google))
@@ -2555,6 +2556,7 @@ mod tests {
         };
         let quotas = ProviderQuotas {
             xai: None,
+            opencode: None,
             anthropic: Some(ProviderQuota {
                 five_hour: Some(QuotaWindow {
                     used_pct: 42.6,
@@ -2628,6 +2630,7 @@ mod tests {
         let sessions = vec![make_session("s1", 4)];
         let quota = |resets_at_unix| ProviderQuotas {
             xai: None,
+            opencode: None,
             anthropic: Some(ProviderQuota {
                 five_hour: Some(QuotaWindow {
                     used_pct: 42.6,

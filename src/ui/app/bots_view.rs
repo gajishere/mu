@@ -555,7 +555,7 @@ impl MuApp {
                         this.bots.search.update(cx, |s, cx| s.set_value("", window, cx));
                         cx.notify();
                     }))
-                    .when(!b.model.cli_model_id.contains('/') || b.model.provider == Provider::Local, |d| d.child(self.render_model_icon(b.model.provider, b.model.full_id(), 12.)))
+                    .when(!b.model.cli_model_id.contains('/') || matches!(b.model.provider, Provider::Local | Provider::OpenCode), |d| d.child(self.render_model_icon(b.model.provider, b.model.full_id(), 12.)))
                     .child(model.clone())
                     .child(div().text_color(p.ink_3).child(if self.bots.models.is_some() { "Close" } else { "Change" }));
                 card = card

@@ -45,7 +45,7 @@ impl std::fmt::Display for ServerError {
 }
 
 /// A value inside quotes in a curl config file.
-pub(super) fn quoted(value: &str) -> String {
+pub fn quoted(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
     out.push('"');
     for c in value.chars() {

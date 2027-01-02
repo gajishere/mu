@@ -350,14 +350,27 @@ impl MuApp {
             });
         if agent::asks_limits(question) {
             let id = agent::indonesian(question);
-            for (provider, name) in [(Provider::Anthropic, "Claude"), (Provider::OpenAI, "ChatGPT"), (Provider::Google, "Gemini")] {
+            for (provider, name) in [
+                (Provider::Anthropic, "Claude"),
+                (Provider::OpenAI, "ChatGPT"),
+                (Provider::Google, "Gemini"),
+                (Provider::OpenCode, "OpenCode"),
+            ] {
                 let quota = self.provider_quotas.get(provider);
                 let used = |w: Option<&QuotaWindow>| w.and_then(QuotaWindow::unexpired).map(|w| w.used_pct);
-                let (five, week) = (used(quota.and_then(|q| q.five_hour.as_ref())), used(quota.and_then(|q| q.weekly.as_ref())));
-                let parts: Vec<String> = [(five, if id { "5 jam" } else { "5-hour" }), (week, if id { "mingguan" } else { "weekly" })]
-                    .into_iter()
-                    .filter_map(|(u, window)| u.map(|u| format!("{window} {u:.0}% {}", if id { "terpakai" } else { "used" })))
-                    .collect();
+                let (five, week, month) = (
+                    used(quota.and_then(|q| q.five_hour.as_ref())),
+                    used(quota.and_then(|q| q.weekly.as_ref())),
+                    used(quota.and_then(|q| q.monthly.as_ref())),
+                );
+                let parts: Vec<String> = [
+                    (five, if id { "5 jam" } else { "5-hour" }),
+                    (week, if id { "mingguan" } else { "weekly" }),
+                    (month, if id { "bulanan" } else { "monthly" }),
+                ]
+                .into_iter()
+                .filter_map(|(u, window)| u.map(|u| format!("{window} {u:.0}% {}", if id { "terpakai" } else { "used" })))
+                .collect();
                 if !parts.is_empty() {
                     facts.limits.push(format!("{name}: {}", parts.join(", ")));
                 }

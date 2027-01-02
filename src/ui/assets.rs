@@ -235,6 +235,11 @@ pub const SVG_LOCAL: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBo
   <path d="M6 1.8V4M10 1.8V4M6 12V14.2M10 12V14.2M1.8 6H4M1.8 10H4M12 6H14.2M12 10H14.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
 </svg>"##;
 
+/// An upright rectangle frame: OpenCode.
+pub const SVG_OPENCODE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
+  <rect x="3.5" y="1.8" width="9" height="12.4" rx="1.2" stroke="currentColor" stroke-width="1.6"/>
+</svg>"##;
+
 pub const SVG_REPLY: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none">
   <path d="M6.2 4L2.8 7.4L6.2 10.8" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>
   <path d="M3.2 7.4H9.4C11.6 7.4 13.2 9 13.2 11.2V12.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>
@@ -254,6 +259,7 @@ pub fn provider_svg_path(provider: Provider) -> &'static str {
         Provider::OpenAI => "providers/openai.svg",
         Provider::XAi => "providers/xai.svg",
         Provider::Local => "providers/local.svg",
+        Provider::OpenCode => "providers/opencode.svg",
     }
 }
 
@@ -274,6 +280,7 @@ impl AssetSource for MuAssets {
             "providers/openai.svg" => Some(SVG_OPENAI),
             "providers/xai.svg" => Some(SVG_XAI),
             "providers/local.svg" => Some(SVG_LOCAL),
+            "providers/opencode.svg" => Some(SVG_OPENCODE),
             "icons/bolt.svg" => Some(SVG_BOLT),
             "icons/sidebar.svg" => Some(SVG_SIDEBAR),
             "icons/settings.svg" => Some(SVG_SETTINGS),

@@ -2,6 +2,12 @@
 
 All notable changes to mu are listed here. Versions follow [semantic versioning](https://semver.org).
 
+## 0.7.2 (2027-01-02)
+
+### New
+- **OpenCode Go.** Connect your OpenCode Go subscription in Settings → Providers & CLIs to use DeepSeek, GLM, Kimi, Qwen, MiniMax and other OpenCode Go models through Pi under either engine. Pay-per-use Zen models and contributor models that train on your prompts are left out. Your key stays in Pi; mu only uses it to ask OpenCode for your limits.
+- OpenCode Go's 5-hour, weekly and monthly limits show in the usage limits, with the same warning when one may run out early.
+
 ## 0.7.1 (2027-01-02)
 
 ### New

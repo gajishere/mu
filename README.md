@@ -71,7 +71,7 @@ Updates: mu checks this page once a day. When a new version is out, the update b
 ## Requirements
 
 - **Windows 10 or 11**, 64-bit.
-- **An account with at least one agent**: a Claude subscription (Claude Code), a ChatGPT plan (Codex), a Google account (Gemini CLI), a Grok sign-in (SuperGrok or X Premium+ recommended; the free plan has small limits), or any provider Pi supports. Or no account, with a local model (these run through Pi).
+- **An account with at least one agent**: a Claude subscription (Claude Code), a ChatGPT plan (Codex), a Google account (Gemini CLI), a Grok sign-in (SuperGrok or X Premium+ recommended; the free plan has small limits), an OpenCode Go subscription (through Pi), or any provider Pi supports. Or no account, with a local model (these run through Pi).
 - **Git** for checkpoints, worktrees and the diff lens. **GitHub CLI** (`gh`) is optional, for one-click pull requests.
 - Node.js is needed by the agent CLIs; mu installs it for you if it's missing.
 

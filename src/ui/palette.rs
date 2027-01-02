@@ -389,6 +389,7 @@ impl OledPalette {
                 Provider::OpenAI => rgb(0x27272a),
                 Provider::XAi => rgb(0x52525b),
                 Provider::Local => rgb(0x0f766e),
+                Provider::OpenCode => rgb(0x475569),
             }
         } else {
             match provider {
@@ -397,6 +398,7 @@ impl OledPalette {
                 Provider::OpenAI => rgb(0xd4d4d8),
                 Provider::XAi => rgb(0xa1a1aa),
                 Provider::Local => rgb(0x5eead4),
+                Provider::OpenCode => rgb(0x94a3b8),
             }
         };
         self.readable_mark(color)
@@ -941,7 +943,7 @@ mod tests {
                 }
                 assert!(wcag_contrast(p.signal_fg, p.signal) >= 4.5, "{}", what("button text"));
                 assert!(plain[..4].iter().all(|&b| wcag_contrast(p.signal, b) >= 4.5) && wcag_contrast(p.logo_eye_color(), p.bg_0) >= 3.0, "{}", what("accent"));
-                for provider in [Provider::Anthropic, Provider::Google, Provider::OpenAI, Provider::XAi] {
+                for provider in [Provider::Anthropic, Provider::Google, Provider::OpenAI, Provider::XAi, Provider::OpenCode] {
                     assert!(wcag_contrast(p.provider_color(provider), p.bg_0) >= 3.0, "{}", what("provider"));
                 }
                 assert!(p.bg_1 != p.bg_0 && p.bg_2 != p.bg_1 && p.bg_3 != p.bg_2 && p.line != p.bg_0, "{}", what("steps"));
