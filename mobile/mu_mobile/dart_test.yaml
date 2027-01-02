@@ -1,3 +1,0 @@
-tags:
-  golden:
-    description: Pixel goldens (390x844 @3x). Compared on Windows only, 1% tolerance; update with --update-goldens.
